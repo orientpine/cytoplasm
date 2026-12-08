@@ -179,7 +179,7 @@ def test_receipt_records_every_step_after_a_clean_run(tmp_path: Path) -> None:
     ).hexdigest()
     assert [step["name"] for step in receipt["steps"]] == ["lint", "unit-tests", "public-gate", "clean-host"]
     assert all(step["rc"] == 0 for step in receipt["steps"])
-    assert "python:3.12-slim" in log.read_text(encoding="utf-8")
+    assert "python:3.11-slim" in log.read_text(encoding="utf-8")
 
 
 def test_run_refuses_while_a_tracked_file_is_modified(tmp_path: Path) -> None:

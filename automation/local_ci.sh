@@ -25,7 +25,7 @@
 set -uo pipefail
 
 readonly SCHEMA_VERSION=1
-readonly CONTAINER_IMAGE="python:3.12-slim"
+readonly CONTAINER_IMAGE="python:3.11-slim"
 
 log() { printf '[local-ci] %s\n' "$*"; }
 die() { printf '[local-ci] %s\n' "$1" >&2; exit "${2:-1}"; }

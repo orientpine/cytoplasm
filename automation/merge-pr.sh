@@ -103,13 +103,24 @@ PY
 
 #: 기다려야 할 잡 이름은 워크플로에서 파생한다. 하드코딩하면 잡이 늘 때 조용히 새고, 목록을
 #: 안 쓰면 "그 순간 올라와 있던 체크"만 보게 된다 — 2026-08-26 에 체크 1건으로 통과했다.
+#: 매트릭스 잡은 판마다 체크를 하나씩 올리고 GitHub 은 그 이름을 `<잡> (<값>, <값>)` 으로 짓는다(verify 가
+#: 3.11·3.12 로 갈린 #281). 잡 키만 기다리면 그 이름의 체크는 영영 안 와서 머지가 PENDING 에 묶인다.
 required_jobs="$(python3 -c '
+import itertools
 import sys
 from pathlib import Path
 
 import yaml
 
-print(",".join(yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))["jobs"]))
+names = []
+for key, job in yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))["jobs"].items():
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    axes = [values for values in matrix.values() if isinstance(values, list)]
+    legs = itertools.product(*axes) if axes else [()]
+    for leg in legs:
+        values = ", ".join(str(value) for value in leg)
+        names.append(f"{key} ({values})" if leg else key)
+print(",".join(names))
 ' "$REPO_ROOT/.github/workflows/ci.yml" 2>/dev/null)" \
   || die "cannot read the job list from .github/workflows/ci.yml — refusing to judge"
 [[ -n "$required_jobs" ]] || die "the workflow declares no job — refusing to judge"

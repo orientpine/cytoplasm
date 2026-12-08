@@ -47,7 +47,8 @@ def test_the_job_runs_in_a_bare_python_container() -> None:
     block = _job_block()
 
     assert "container:" in block
-    assert "python:3.12-slim" in block
+    # 안내하는 가장 낮은 판(README·설치기의 "Python 3.11 이상")에서 첫 명령이 도는지 본다
+    assert "python:3.11-slim" in block
 
 
 def test_the_job_runs_the_installer_dry_run() -> None:

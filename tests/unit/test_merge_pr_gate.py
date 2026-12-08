@@ -15,6 +15,7 @@ release-tag 스텁은 tripwire 다: 그 호출이 되살아나면 calls 로그�
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -33,8 +34,16 @@ _STUCK_APP_CHECK: Final = "GitGuardian Security Checks"
 
 
 def _workflow_jobs() -> tuple[str, ...]:
-    """게이트가 기다려야 할 이름은 워크플로에서 파생된다 — 하드코딩하면 잡이 늘 때 조용히 샌다."""
-    return tuple(yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"])
+    """게이트가 기다려야 할 이름은 워크플로에서 파생된다 — 하드코딩하면 잡이 늘 때 조용히 샌다.
+
+    매트릭스 잡은 GitHub 이 판마다 `<잡> (<값>)` 체크로 올린다(verify 의 3.11·3.12, #281).
+    """
+    names: list[str] = []
+    for key, job in yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"].items():
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        axes = [values for values in matrix.values() if isinstance(values, list)]
+        names += [f"{key} ({', '.join(map(str, leg))})" for leg in itertools.product(*axes)] if axes else [key]
+    return tuple(names)
 
 
 def _check(name: str, status: str = "COMPLETED", conclusion: str | None = "SUCCESS") -> dict[str, object]:
@@ -133,6 +142,22 @@ def test_refuses_to_merge_when_a_check_failed(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert _workflow_jobs()[0] in result.stdout + result.stderr
+    assert _calls(log) == []
+
+
+def test_a_matrix_leg_that_never_reports_is_not_covered_by_the_bare_job_name(tmp_path: Path) -> None:
+    """verify 가 3.11·3.12 로 갈린 뒤(#281) 한 판의 체크가 안 오면 머지하지 않는다."""
+    # Given: verify (3.11) 은 아직 안 왔고, 잡 키 그대로의 'verify' 체크가 대신 green 이다
+    assert "verify (3.11)" in _workflow_jobs()
+    checks = [_check(job) for job in _workflow_jobs() if job != "verify (3.11)"] + [_check("verify")]
+    gh, tag, log = _stubs(tmp_path, [_view(checks)])
+
+    # When
+    result = _run(tmp_path, gh, tag)
+
+    # Then: 판정은 그 판을 기다리다 시한에 거절하고, 머지를 부르지 않는다
+    assert result.returncode != 0
+    assert "verify (3.11)" in result.stdout + result.stderr
     assert _calls(log) == []
 
 

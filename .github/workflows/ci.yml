@@ -25,12 +25,19 @@ jobs:
     # 2026-09-28 실측: 단위 테스트만 13분, 잡 전체 12분 53초~15분 4초. 15분 한도에서 테스트가
     # 전부 통과한 잡이 취소됐다(PR #548) — 스위트 증가분까지 여유를 두어 30분으로 둔다.
     timeout-minutes: 30
+    # README·설치기(install.sh·install.ps1·마법사)는 Python 3.11 이상을 안내한다. 그 안내가 참인지 3.11 에서도
+    # 같은 린트·단위 시험을 돌려 확인한다(#281). 체크 이름은 `verify (3.11)`·`verify (3.12)` 가 되고,
+    # automation/merge-pr.sh 는 이 매트릭스를 펼친 이름을 기다린다. 한 판이 깨져도 다른 판 결과를 보도록 fail-fast 는 끈다.
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       - name: Install pinned dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
@@ -164,9 +171,10 @@ jobs:
   # ModuleNotFoundError traceback으로 죽었다. 러너 이미지는 갓 설치한 노드보다
   # 훨씬 많은 것을 갖고 있어 그 회귀를 가리므로, 빈 컨테이너에서 따로 돌린다.
   # **여기서는 의존성을 설치하지 않는다** — 설치하는 순간 이 잡의 존재 이유가 사라진다.
+  # 컨테이너는 안내하는 가장 낮은 판(3.11)이다: 제3자가 그 판으로 첫 명령을 쳐도 되는지가 이 잡이 보는 것이다(#281).
   clean-host-install:
     runs-on: ubuntu-latest
-    container: python:3.12-slim
+    container: python:3.11-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
