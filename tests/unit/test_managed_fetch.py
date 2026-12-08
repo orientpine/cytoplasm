@@ -7,7 +7,6 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import override
 
 import pytest
 
@@ -19,6 +18,7 @@ from automation.managed_sync.fetch import (
     sync_remote,
     sync_roster_ref,
 )
+from automation.typing_compat import override
 
 _GitOutcome = tuple[int, str, str]  # (returncode, stdout, stderr)
 

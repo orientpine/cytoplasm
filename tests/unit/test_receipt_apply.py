@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import TYPE_CHECKING, final, override
+from typing import TYPE_CHECKING, final
 
 from automation.hermes_compat import receipt_apply
 from automation.hermes_compat.receipt_apply import ReactionAdapter, resolve_receipts
@@ -11,6 +11,7 @@ from automation.hermes_compat.receipt_tracker import (
     RECEIPT_MEMBERS_KEY,
     RECEIPT_MESSAGE_IDS_KEY,
 )
+from automation.typing_compat import override
 
 if TYPE_CHECKING:
     import pytest

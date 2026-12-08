@@ -6,11 +6,12 @@ import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, NoReturn, final, override
+from typing import Final, NoReturn, final
 
 from automation.memory_curator import _bootstrap  # noqa: F401
 from automation.memory_curator.binding import entry_digest
 from automation.obsidian_write.config import ObsidianWriteError
+from automation.typing_compat import override
 
 from .model import RelocationError, RelocationRecord, RelocationState, record_key
 from .propose import build_proposed_record

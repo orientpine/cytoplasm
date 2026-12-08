@@ -9,7 +9,7 @@ import signal
 from multiprocessing.process import BaseProcess
 from multiprocessing.synchronize import Barrier as ProcessBarrier
 from pathlib import Path
-from typing import Self
+from typing import Self, TypeAlias
 
 import pytest
 
@@ -27,7 +27,7 @@ from automation.interop.approval_lifecycle import (
 
 KEY = "drive:project/a"
 INTENT = ApprovalIntent(KEY, "new", "channel")
-type PipeEnds = tuple[int, int, int]
+PipeEnds: TypeAlias = tuple[int, int, int]
 
 
 def _request(message: str, action_hash: str = "old", created: str = "2026-01-01T00:00:00Z") -> ApprovalRequest:

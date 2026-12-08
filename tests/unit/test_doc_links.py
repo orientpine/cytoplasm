@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, TypeAlias
 from urllib.parse import unquote
 
 _REPO_ROOT: Final = Path(__file__).resolve().parents[2]
@@ -44,7 +44,7 @@ class MissingHeading:
         return f"{self.source}:{self.line}: missing heading #{self.anchor} in {self.href}"
 
 
-type BrokenLink = MissingTarget | MissingHeading
+BrokenLink: TypeAlias = MissingTarget | MissingHeading
 
 
 def _nfc(text: str) -> str:

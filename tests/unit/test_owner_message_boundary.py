@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, tzinfo
 from itertools import product
-from typing import Final, Literal, TypeAlias, assert_never, override
+from typing import Final, Literal, TypeAlias, assert_never
 
 import pytest
 
@@ -14,6 +14,7 @@ from automation.interop.owner_message import (
     Action, Approval, LinkStatus, OwnerMessage, OwnerMessageError, Periodic, Ref,
     Result, Space, discord_link, render,
 )
+from automation.typing_compat import override
 
 _REF: Final = Ref("message", "guild", "111", "222", "333", search=("L42", "K42"))
 _MESSAGE: Final = OwnerMessage("M42", "S42", "F42", _REF, Action("none", _REF), None,

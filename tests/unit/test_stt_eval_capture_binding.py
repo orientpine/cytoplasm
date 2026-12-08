@@ -4,7 +4,6 @@ from __future__ import annotations
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import override
 
 import pytest
 
@@ -13,6 +12,7 @@ from automation.drive_taxonomy import artifact_name
 from automation.entity_preflight.contracts import JsonValue
 from automation.stt_eval import model
 from automation.stt_eval.cron import capture
+from automation.typing_compat import override
 from tests.unit.test_speechtotext_drive_watch_manifest import FakeDrive, NOW, environment
 from tests.unit.test_stt_eval_capture import BODY, LEGEND, DriveFixture, fixture, references
 

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Final, override
+from typing import Final
 from urllib.request import Request
 
 import pytest
@@ -24,6 +24,7 @@ from automation.repair.repair_ops_pending import (
     PendingRepairApproval, PendingRepairApprovalStore, approval_request_content,
 )
 from automation.repair.repair_ops_reaction_watch import RepairApprovalWatcher
+from automation.typing_compat import override
 
 POSTED = datetime(2026, 9, 1, tzinfo=UTC)
 PENDING = PendingRepairApproval(

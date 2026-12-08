@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, final, override
+from typing import Final, final
 
 from automation.hermes_compat.owner_dm_dispatch import (
     RouteOutcome,
@@ -19,6 +19,7 @@ from automation.hermes_compat.receipt_tracker import (
     RECEIPT_MEMBERS_KEY,
     RECEIPT_MESSAGE_IDS_KEY,
 )
+from automation.typing_compat import override
 
 
 _CAP: Final = 32

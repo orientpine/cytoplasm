@@ -8,13 +8,14 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from importlib import import_module
 from pathlib import Path
-from typing import Final, Protocol, override
+from typing import Final, Protocol
 
 import pytest
 
 from automation.interop.approval_lease import FileKeyLease
 from automation.interop.approval_reminder_config import ApprovalReminderConfig
 from automation.interop.approval_surface import ChannelFacts, POLICY_VERSION
+from automation.typing_compat import override
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 POSTED: Final = datetime(2026, 9, 1, tzinfo=UTC)

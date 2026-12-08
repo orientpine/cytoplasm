@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import override
 
 import pytest
 
@@ -13,6 +12,7 @@ from automation.rag_ingest.config import DiscordSourceConfig, IngestConfig
 from automation.rag_ingest.mcp_client import JsonValue, McpMemoryClient
 from automation.rag_ingest.pipeline import run_pipeline
 from automation.rag_ingest.sources import discord_team
+from automation.typing_compat import override
 
 
 _SELF_BOT_ID = "100000000000000010"

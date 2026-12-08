@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import ast
 import io
+import sys
 import tokenize
 from pathlib import Path
+
+import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -181,13 +184,26 @@ def test_repair_report_consumer_does_not_import_py312_typing_names() -> None:
     assert not failures, "py3.12+ typing imports in hermes-executed modules:\n" + "\n".join(failures)
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 12),
+    reason="the gap is the 3.12 tokenizer accepting PEP 701 f-strings; a 3.11 interpreter rejects them itself",
+)
 def test_feature_version_alone_misses_pep701_fstrings() -> None:
     """Lock in WHY the extra scan exists: feature_version accepts the prod-breaking shape."""
     assert ast.parse(_HISTORIC_BUG, "<historic>", feature_version=(3, 11)) is not None
 
 
+def _flagged_or_rejected(source: str, filename: str) -> None:
+    """On 3.12+ the scan must flag the shape; on 3.11 the interpreter itself must refuse it (CI runs both)."""
+    if sys.version_info < (3, 12):
+        with pytest.raises(SyntaxError):
+            compile(source, filename, "exec")
+    else:
+        assert py312_only_fstrings(source, filename)
+
+
 def test_scan_catches_historic_nested_quote_regression() -> None:
-    assert py312_only_fstrings(_HISTORIC_BUG, "<historic>")
+    _flagged_or_rejected(_HISTORIC_BUG, "<historic>")
 
 
 def test_scan_accepts_repaired_inner_single_quote_form() -> None:
@@ -195,7 +211,7 @@ def test_scan_accepts_repaired_inner_single_quote_form() -> None:
 
 
 def test_scan_catches_backslash_in_replacement_field() -> None:
-    assert py312_only_fstrings(_BACKSLASH_FIELD, "<backslash>")
+    _flagged_or_rejected(_BACKSLASH_FIELD, "<backslash>")
 
 
 def test_deployed_scripts_have_no_py312_only_fstrings() -> None:
