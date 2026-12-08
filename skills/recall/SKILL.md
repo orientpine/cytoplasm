@@ -3,7 +3,7 @@ name: recall
 description: "사람·과거 일·보낸 메일·내 노트를 묻거나 일에 그게 필요하면 먼저 기억 검색. 개인 RAG(personal_cha) 검색 스킬. `!recall <질문>` 명시 호출 + 개인/프로젝트 지식 질문에 자동 사용. 검색 결과를 출처(위키 경로/회의/보고 id)와 함께 인용하고, 결과가 없으면 반드시 '기억 없음'이라고 답한다(지어내기 금지). RAG 노드 다운 시 '검색 불가' 안내 후 일반 답변. W2-5."
 version: 1.5.0
 author: autophagy-agents
-license: MIT
+license: Apache-2.0
 platforms: [linux]
 metadata:
   hermes:
