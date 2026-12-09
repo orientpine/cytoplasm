@@ -7,8 +7,9 @@
 # 승인 레코드를 쓴다(형 2026-11-02 21:35 KST 음성, Q447 — 릴리스는 형 ✅ 카드 없이 형 명령으로).
 #   노드 agent 계정이 그 글을 확인한다: 형 본인·봇 아님, 릴리스 서버, 24시간 안, 릴리스·배포를
 #   말함(음성이면 --owner-inbox 수신기 전사로), 다른 HEAD 에 쓴 적 없음. 아니면 태그 없음, exit 4.
-#   형이 도리 질문 카드에서 누른 버튼 답도 같다(형 2026-11-12): 링크가 그 카드면 봇 자신의 글·버튼으로
-#   접힌 답·질문과 답 모두 릴리스 낱말·답에 미룸 말 없음을 확인한다(automation/release_command.py).
+#   형이 릴리스 묻는 카드에서 누른 go 보기도 같다(형 2026-11-12, 리드 결정 2026-12-09): 링크가 그 카드면
+#   egress gate 가 서명한 누름 수신표(GET /_gate/ask-receipt, RELEASE_GATE_RECEIPT_URL)를 계획에 싣고 노드가
+#   서명·형·go·카드를 확인한다(automation/release_command.py). 보이는 증거 글은 없다.
 #   통과 → 기존 release_tag_lib 로 서명 태그 컷(리컨실러가 ~2분 내 수렴) → 같은 단계에서
 #        GitHub Release 노트 게시(ensure_release_note). 릴리스 = 태그 + 노트다.
 #   형 명령 링크가 없으면 새 릴리스는 시작하지 않는다(exit 4). 이미 기록된 같은 HEAD 의 승인은
@@ -374,6 +375,9 @@ if (( decision_rc != 0 )); then
     || die "release plan failed" 4
   attach_args=(attach --plan-file "$workdir/plan.json" --url "$owner_command")
   [[ -z "$owner_inbox" ]] || attach_args+=(--inbox "$(realpath -m -- "$owner_inbox")")
+  # A release-ask card's proof is the egress gate's signed receipt of the owner's press (lead decision 2026-12-09):
+  # ask the gate's Discord loopback listener for it. Empty RELEASE_GATE_RECEIPT_URL asks nothing.
+  attach_args+=(--gate-receipt-url "${RELEASE_GATE_RECEIPT_URL-http://127.0.0.1:3130}")
   # cd: `python3 -m` puts the cwd first on sys.path, so another checkout's older automation
   # package would shadow this one (the same trap release_complete.sh guards against).
   (cd "$SCRIPT_DIR/.." && PYTHONPATH="$SCRIPT_DIR/.." python3 -B -m automation.release_command "${attach_args[@]}") \

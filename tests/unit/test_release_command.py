@@ -10,8 +10,12 @@ for one HEAD only. Anything else records nothing, so nothing can be tagged or de
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import http.server
 import json
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -49,7 +53,6 @@ class FakeDiscord:
         self.guild = guild
         self.fail = False
         self.posts: list[str] = []
-        self.proofs: list[dict[str, object]] = []
 
     def __call__(self, method: str, path: str, payload: dict[str, object] | None = None) -> object:
         del payload
@@ -64,20 +67,16 @@ class FakeDiscord:
             return {"id": _THREAD, "type": 11, "guild_id": self.guild}
         if path == f"/channels/{_THREAD}/messages/{self.message['id']}":
             return dict(self.message)
-        if path == f"/channels/{_THREAD}/messages?after={self.message['id']}&limit=100":
-            return [dict(proof) for proof in reversed(self.proofs)]
-        for proof in self.proofs:
-            if path == f"/channels/{_THREAD}/messages/{proof['id']}":
-                return dict(proof)
         raise OSError(f"unexpected path {path}")
 
 
-def _gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discord: FakeDiscord) -> Path:
+def _gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discord: FakeDiscord, *, key: str | None = None) -> Path:
     gate_dir = tmp_path / "skill-gate"
     (gate_dir / "pending").mkdir(parents=True)
     interop = tmp_path / "config.json"
     _ = interop.write_text(
-        json.dumps({"owner_id": _OWNER, "deploy_approvals_channel_id": _APPROVALS, "card_bot_ids": [_CARD_BOT]}),
+        json.dumps({"owner_id": _OWNER, "deploy_approvals_channel_id": _APPROVALS, "card_bot_ids": [_CARD_BOT],
+                    "gate_receipt_public_key": _keys(tmp_path)[1] if key is None else key}),
         encoding="utf-8",
     )
     monkeypatch.setattr(skill_gate, "GATE_DIR", gate_dir)
@@ -103,66 +102,50 @@ def _message(content: str, *, seconds_ago: float = 60, author: str = _OWNER, bot
     return message
 
 
-def _card(question: str, answer: str, *, by: str = "버튼", seconds_ago: float = 60, author: str = _CARD_BOT,
-          bot: bool = True, webhook: bool = False, folded: bool = True) -> dict[str, object]:
-    """A dori question card (dori ask) as Discord shows it once the owner's tap folded it into his answer."""
-    text = (f"✅ **Q37** {question}\n→ **{answer}**\n-# {by} · 11. 12. 15:04" if folded
-            else f"<@{_OWNER}> **Q37** {question}")
+_QUESTION = "사이토플라즘 v1.4 낼까? 들어갈 것: #293"
+_GATE_BOT = "1500000000000000006"
+
+
+def _keys(tmp_path: Path, name: str = "gate") -> tuple[Path, str]:
+    """An Ed25519 key pair as the gate holds it: (private PEM path, public PEM text)."""
+    private = tmp_path / f"{name}-receipt-key.pem"
+    if not private.exists():
+        _ = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True,
+                           capture_output=True)
+    public = subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout"], check=True, capture_output=True, text=True)
+    return private, public.stdout
+
+
+def _release_card(*, seconds_ago: float = 60, author: str = _CARD_BOT, bot: bool = True, webhook: bool = False,
+                  answer: str = "1. 응, 지금") -> dict[str, object]:
+    """A release-ask card the gate posted (/_gate/ask with meanings) and folded on the owner's press."""
     message: dict[str, object] = {
         "id": _snowflake(seconds_ago), "channel_id": _THREAD, "content": "", "flags": 1 << 15,
-        "author": {"id": author, "bot": bot}, "edited_timestamp": "2026-11-12T06:04:50.320000+00:00",
-        "components": [{"type": 17, "components": [{"type": 10, "content": text}]}],
+        "author": {"id": author, "bot": bot}, "edited_timestamp": "2026-12-09T15:04:50.320000+00:00",
+        "components": [{"type": 17, "components": [
+            {"type": 10, "content": f"✅ **QG12** [release-ask] {_QUESTION}\n→ **{answer}**"}]}],
     }
     if webhook:
         message["webhook_id"] = author
     return message
 
 
-Q849 = "짱돌 받는 길 켜진 거 확인되면 바로 내"
-_GATE_BOT = "1500000000000000006"
-
-
-def _fold(question: str, answer: str, *, meanings: str | None = "1=go 2=later 3=no", picked: str | None = "1",
-          user: str = _OWNER, by: str = "버튼", marker: bool = True, extra: str = "") -> str:
-    """The text the fork (#614) folds a tapped ``dori ask --release-ask`` card into."""
-    lines = [f"✅ **Q37** {'[release-ask] ' if marker else ''}{question}"]
-    lines += [f"-# [release-ask] meanings: {meanings}"] if meanings is not None else []
-    lines += [f"-# [release-ask] picked: {picked} by {user}"] if picked is not None else []
-    lines += [extra] if extra else []
-    return "\n".join(lines) + f"\n→ **{answer}**\n-# {by} · 12. 9. 23:01"
-
-
-def _ask(question: str, answer: str, *, card: dict[str, object] | None = None, **fold: object) -> dict[str, object]:
-    """A folded release-ask card message (the card's bot, components v2, one container holding one text)."""
-    message = _card(question, answer, **(card or {}))
-    message["components"] = [{"type": 17, "components": [{"type": 10, "content": _fold(question, answer, **fold)}]}]
-    return message
-
-
-def _proof(card: dict[str, object], *, user: str = _OWNER, kind: int = 3, author: str = _CARD_BOT,
-           interacted: str | None = None, offset: int = 1) -> dict[str, object]:
-    """The follow-up Discord stamps for a press on ``card``: interaction_metadata names the presser and the card."""
-    return {"id": str(int(str(card["id"])) + offset), "channel_id": _THREAD, "author": {"id": author, "bot": True},
-            "content": "형 답", "interaction_metadata": {"id": "9" * 18, "type": kind, "user": {"id": user},
-                                                       "interacted_message_id": interacted or str(card["id"])}}
-
-
-def _with_proof(card: dict[str, object], **proof: object) -> FakeDiscord:
-    discord = FakeDiscord(card)
-    discord.proofs.append(_proof(card, **proof))
-    return discord
-
-
-def _gate_card(question: str, answer: str, *, author: str = _GATE_BOT) -> dict[str, object]:
-    """A dori-gate question card (/_gate/ask) as the gate folds it on the owner's own button press: no by-line."""
-    message = _card(question, answer, author=author)
-    message["components"] = [{"type": 17, "components": [
-        {"type": 10, "content": f"✅ **Q37** {question}\n→ **1. {answer}**"}]}]
-    return message
+def _receipt(message: dict[str, object], tmp_path: Path, *, key: str = "gate", pressed_ago: float = 30,
+             **fields: object) -> dict[str, str]:
+    """The gate's signed receipt (GET /_gate/ask-receipt, fork #619) of the owner's go press on ``message``."""
+    data: dict[str, object] = dict(v=1, kind="dori-gate/release-ask", card=str(message["id"]), channel=_THREAD, guild=_GUILD,
+                                   qid="QG12", index=0, meaning="go", presser=_OWNER, interaction=_snowflake(pressed_ago),
+                                   app=_CARD_BOT, ts="2026-12-09T15:04:50+00:00") | fields
+    text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    source = tmp_path / "receipt-to-sign"
+    _ = source.write_text(text, encoding="ascii")
+    signed = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(_keys(tmp_path, key)[0]),
+                             "-in", str(source)], check=True, capture_output=True).stdout
+    return {"receipt": text, "signature": base64.b64encode(signed).decode()}
 
 
 def _plan(tmp_path: Path, message: dict[str, object], *, guild: str = _GUILD,
-          transcript: str | None = None, head: str = "a" * 40) -> str:
+          transcript: str | None = None, head: str = "a" * 40, receipt: dict[str, str] | None = None) -> str:
     spec = _spec(head)
     payload: dict[str, object] = {
         "version": spec.version, "head": spec.head_sha,
@@ -172,6 +155,8 @@ def _plan(tmp_path: Path, message: dict[str, object], *, guild: str = _GUILD,
     }
     if transcript is not None:
         payload["owner_command_transcript"] = transcript
+    if receipt is not None:
+        payload["owner_command_card_receipt"] = receipt
     path = tmp_path / f"plan-{head[:4]}.json"
     _ = path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return str(path)
@@ -259,144 +244,103 @@ def test_a_message_that_cannot_command_a_release_records_nothing(
     assert _authorize() == 2
 
 
-def test_the_owners_go_pick_on_a_release_ask_card_records_the_release_and_authorizes_its_surfaces(
+def test_the_owners_go_press_on_a_release_ask_card_records_the_release_and_authorizes_its_surfaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 2026-12-09 lead decision: only a marked release-ask card whose picked option means go; its words are not read.
-    discord = _with_proof(_ask("사이토플라즘 v1.4 낼까? 들어갈 것: #293", "응, 지금"))
+    # 2026-12-09 lead decision (owner 1580244717478740070): no visible message proves the press, the gate's receipt does.
+    discord = FakeDiscord(_release_card())
     gate_dir = _gate(tmp_path, monkeypatch, discord)
+    receipt = _receipt(discord.message, tmp_path)
 
-    assert _command(_plan(tmp_path, discord.message)) == 0
+    assert _command(_plan(tmp_path, discord.message, receipt=receipt)) == 0
 
     record = _record(gate_dir)
-    text = _fold("사이토플라즘 v1.4 낼까? 들어갈 것: #293", "응, 지금")
+    text = f"✅ **QG12** [release-ask] {_QUESTION}\n→ **1. 응, 지금**"
     assert record["owner_command_kind"] == "card"
+    assert record["owner_command_url"].endswith(f"/{_GUILD}/{_THREAD}/{discord.message['id']}")
     assert record["owner_command_card_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     assert record["owner_command_card_bot_id"] == _CARD_BOT
-    assert (record["owner_command_card_answer"], record["owner_command_card_option"],
-            record["owner_command_card_meaning"]) == ("응, 지금", "1", "go")
-    assert record["owner_command_card_proof_message_id"] == discord.proofs[0]["id"]
+    assert (record["owner_command_card_receipt"], record["owner_command_card_receipt_signature"]) == (
+        receipt["receipt"], receipt["signature"])
+    assert (record["owner_command_card_option"], record["owner_command_card_meaning"]) == ("1", "go")
+    assert "owner_command_card_proof_message_id" not in record
     assert discord.posts == []
     assert _decision() == 0
     assert _authorize() == 0
 
 
 @pytest.mark.parametrize(
-    "card",
+    ("card", "fields", "key"),
     [
-        pytest.param(_ask("v1.4 낼까?", "다음 주에", picked="2"), id="later-pick"),
-        pytest.param(_ask("v1.4 낼까?", "응", picked="3"), id="no-pick-whatever-its-words"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해"), id="unmarked-card-even-naming-the-release"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", Q849), id="unmarked-q849-card-is-not-retroactive"),
-        pytest.param(_ask("v1.4 릴리스 낼까?", "응", marker=False), id="meanings-on-a-card-without-the-marker"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", by="글"), id="typed-not-tapped"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", user="1" * 18), id="tapped-by-someone-else"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", meanings=None), id="no-meanings-line"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", picked=None), id="no-picked-line"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"author": _GATE_BOT}), id="card-of-an-unlisted-bot"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"author": "1" * 18, "bot": False}),
-                     id="another-persons-card-shaped-message"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"webhook": True}), id="webhook-card"),
-        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"seconds_ago": 25 * 3600}), id="card-older-than-a-day"),
-        pytest.param(_card("v1.4 낼까?", "릴리스 해", folded=False), id="card-not-answered"),
-        pytest.param(_gate_card("[release-ask] v1.4 낼까?", "릴리스 해", author=_CARD_BOT), id="gate-fold-has-no-meanings"),
-        pytest.param(_ask("v1.4 낼까?", "응**\n→ **2. 아니"), id="two-answer-lines"),
+        pytest.param({}, {"meaning": "later", "index": 1}, "gate", id="later-pick"),
+        pytest.param({}, {"meaning": "no", "index": 2}, "gate", id="no-pick"),
+        pytest.param({}, {"presser": "1" * 18}, "gate", id="pressed-by-someone-else"),
+        pytest.param({}, {"card": "1" * 19}, "gate", id="receipt-for-another-card"),
+        pytest.param({}, {"channel": "1" * 19}, "gate", id="receipt-in-another-channel"),
+        pytest.param({}, {"guild": "1" * 19}, "gate", id="receipt-in-another-server"),
+        pytest.param({}, {"app": "1" * 19}, "gate", id="receipt-from-another-bot"),
+        pytest.param({}, {"kind": "dori-gate/ask"}, "gate", id="not-a-release-ask-receipt"),
+        pytest.param({}, {"v": 2}, "gate", id="unknown-receipt-version"),
+        pytest.param({}, {"extra": "1"}, "gate", id="receipt-with-another-field"),
+        pytest.param({}, {"index": True}, "gate", id="index-not-a-number"),
+        pytest.param({}, {"interaction": _snowflake(120)}, "gate", id="press-before-the-card"),
+        pytest.param({}, {}, "other", id="signed-by-another-key"),
+        pytest.param({"author": _GATE_BOT}, {"app": _GATE_BOT}, "gate", id="card-of-an-unlisted-bot"),
+        pytest.param({"webhook": True}, {}, "gate", id="webhook-card"),
+        pytest.param({"seconds_ago": 25 * 3600}, {"interaction": _snowflake(25 * 3600 - 10)}, "gate",
+                     id="card-older-than-a-day"),
     ],
 )
-def test_a_card_that_is_not_the_owners_release_tap_records_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card: dict[str, object],
+def test_a_card_without_the_gates_receipt_of_the_owners_go_press_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card: dict[str, object], fields: dict[str, object], key: str,
 ) -> None:
-    discord = _with_proof(card)  # Discord's proof is there: the card itself must refuse
-    gate_dir = _gate(tmp_path, monkeypatch, discord)
+    message = _release_card(**card)
+    gate_dir = _gate(tmp_path, monkeypatch, FakeDiscord(message))
 
-    assert _command(_plan(tmp_path, card)) == 4
+    assert _command(_plan(tmp_path, message, receipt=_receipt(message, tmp_path, key=key, **fields))) == 4
 
     assert not (gate_dir / "pending/release.json").exists()
     assert _authorize() == 2
 
 
-@pytest.mark.parametrize(("fold", "pick"), [
-    (dict(), (1, "go")), (dict(meanings="1=later 2=go", picked="2"), (2, "go")), (dict(meanings="1=no"), (1, "no")),
-    (dict(meanings="1=go 3=no"), None), (dict(meanings="2=go 1=no"), None), (dict(meanings="0=go"), None),
-    (dict(meanings="1=go 2=maybe"), None), (dict(meanings="1=go  2=no"), None), (dict(meanings="1=go 2=no "), None),
-    (dict(meanings="1=GO"), None), (dict(picked="4"), None), (dict(picked="0"), None), (dict(picked="1 "), None),
-    (dict(extra="-# [release-ask] meanings: 1=go"), None), (dict(extra="-# [release-ask] picked: 1 by 1"), None),
-    (dict(extra="see [release-ask] notes"), None), (dict(by="typed"), None), (dict(marker=False), None),
-], ids=["go", "go-second", "no", "gap", "out-of-order", "zero", "unknown-meaning", "double-space", "trailing-space",
-        "upper-case", "picked-past-the-end", "picked-zero", "picked-trailing-space", "two-meanings-lines",
-        "two-picked-lines", "another-marked-line", "typed", "no-marker"])
-def test_release_pick_reads_only_the_exact_fold(fold: dict, pick: tuple[int, str] | None) -> None:
-    found = release_command.release_pick(_fold("v1.4 낼까?", "응", **fold))
-    assert (None if found is None else (found.number, found.meaning)) == pick
-
-
-FORK_FOLD = ("[answered] **Q12** [release-ask] Release v2 now?\n-# [release-ask] meanings: 1=go 2=later 3=no\n"
-             "-# [release-ask] picked: {n} by {user}\n→ **{answer}**\n-# button · 1/2, 03:04")
-
-
-def _fork_card(n: int, answer: str, *, typed: bool = False) -> dict[str, object]:
-    """Fork #614 (eb4f66f8)'s fold, character for character; a typed answer keeps meanings but has no picked line."""
-    text = FORK_FOLD.format(n=n, user=_OWNER, answer=answer)
-    if typed:
-        text = text.replace(f"-# [release-ask] picked: {n} by {_OWNER}\n", "").replace("-# button", "-# typed")
-    message = _card("Release v2 now?", answer)
-    message["components"] = [{"type": 17, "components": [{"type": 10, "content": text}]}]
-    return message
-
-
-def test_fork_614s_fold_of_a_go_pick_records_the_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    discord = _with_proof(_fork_card(1, "Release it"))
-    gate_dir = _gate(tmp_path, monkeypatch, discord)
-
-    assert _command(_plan(tmp_path, discord.message)) == 0
-
-    record = _record(gate_dir)
-    assert (record["owner_command_card_option"], record["owner_command_card_meaning"]) == ("1", "go")
-
-
-@pytest.mark.parametrize("card", [_fork_card(2, "Not today"), _fork_card(3, "Drop it"),
-                                  _fork_card(1, "Release it", typed=True)], ids=["later", "no", "typed"])
-def test_fork_614s_fold_of_any_other_answer_records_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card: dict[str, object],
+@pytest.mark.parametrize("change", ["none", "meaning-edited", "signature-cut", "not-json", "no-key"])
+def test_a_missing_or_tampered_receipt_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
-    gate_dir = _gate(tmp_path, monkeypatch, _with_proof(card))
+    message = _release_card()
+    gate_dir = _gate(tmp_path, monkeypatch, FakeDiscord(message), key="" if change == "no-key" else None)
+    receipt: dict[str, str] | None = _receipt(message, tmp_path, meaning="later", index=1)
+    assert receipt is not None
+    if change == "none":
+        receipt = None
+    elif change == "meaning-edited":  # signed as later, sent as go
+        receipt["receipt"] = receipt["receipt"].replace('"later"', '"go"').replace('"index":1', '"index":0')
+    elif change == "signature-cut":
+        receipt["signature"] = receipt["signature"][:40]
+    elif change == "not-json":
+        receipt = {"receipt": "go", "signature": receipt["signature"]}
+    else:
+        receipt = _receipt(message, tmp_path)
 
-    assert _command(_plan(tmp_path, card)) == 4
+    assert _command(_plan(tmp_path, message, receipt=receipt)) == 4
 
     assert not (gate_dir / "pending/release.json").exists()
 
 
-def test_the_marker_must_follow_the_question_id() -> None:
-    assert release_command.release_pick(_fold("v1.4 [release-ask] 낼까?", "응", marker=False)) is None
-
-
-@pytest.mark.parametrize("proofs", [
-    [], [dict(user="1" * 18)], [dict(kind=2)], [dict(interacted="1" * 19)], [dict(author=_GATE_BOT)],
-    [dict(), dict(user="1" * 18, offset=2)],
-], ids=["no-proof", "pressed-by-someone-else", "not-a-component-press", "proof-for-another-message",
-        "follow-up-from-another-bot", "someone-else-pressed-too"])
-def test_a_go_fold_without_discords_proof_of_the_owners_press_records_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proofs: list[dict],
-) -> None:
-    card = _ask("v1.4 낼까?", "응")
-    discord = FakeDiscord(card)
-    discord.proofs = [_proof(card, **proof) for proof in proofs]
+def test_one_release_head_takes_one_release_ask_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _release_card(seconds_ago=90)
+    discord = FakeDiscord(first)
     gate_dir = _gate(tmp_path, monkeypatch, discord)
+    assert _command(_plan(tmp_path, first, receipt=_receipt(first, tmp_path))) == 0
+    assert _command(_plan(tmp_path, first, receipt=_receipt(first, tmp_path))) == 0  # the same card resumes
 
-    assert _command(_plan(tmp_path, card)) == 4
+    second = _release_card(seconds_ago=60)
+    discord.message = second
+    assert _command(_plan(tmp_path, second, receipt=_receipt(second, tmp_path))) == 4
 
-    assert not (gate_dir / "pending/release.json").exists()
-
-
-def test_a_proof_gone_or_changed_after_the_record_is_not_an_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    discord = _with_proof(_ask("v1.4 낼까?", "응"))
-    _ = _gate(tmp_path, monkeypatch, discord)
-    assert _command(_plan(tmp_path, discord.message)) == 0
-
-    discord.proofs = [_proof(discord.message, user="1" * 18)]
-    assert _authorize() == 1
-    discord.proofs = []
-    assert _authorize() != 0
+    assert _record(gate_dir)["message_id"] == first["id"]  # the first card's record was not superseded
+    discord.message = first
+    assert _authorize() == 0
 
 
 def test_a_gate_fold_answer_is_one_line() -> None:
@@ -418,17 +362,79 @@ def test_a_missing_or_malformed_card_bot_list_is_empty(tmp_path: Path, config: s
     assert bot_ids(path, "card_bot_ids") == frozenset()
 
 
-def test_a_release_card_edited_after_the_record_is_not_an_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("change", ["card-edited", "receipt-edited", "receipt-of-another-press", "key-changed",
+                                    "head-claim-gone"])
+def test_a_card_record_that_no_longer_verifies_is_not_an_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
-    discord = _with_proof(_ask("사이토플라즘 v1.4 낼까?", "응"))
-    _ = _gate(tmp_path, monkeypatch, discord)
-    assert _command(_plan(tmp_path, discord.message)) == 0
+    discord = FakeDiscord(_release_card())
+    gate_dir = _gate(tmp_path, monkeypatch, discord)
+    assert _command(_plan(tmp_path, discord.message, receipt=_receipt(discord.message, tmp_path))) == 0
+    assert _authorize() == 0
 
-    discord.message = _ask("사이토플라즘 v1.4 낼까? v9도", "응") | {"id": discord.message["id"]}
+    if change == "card-edited":
+        discord.message = _release_card(answer="1. 응, v9도") | {"id": discord.message["id"]}
+    elif change == "receipt-edited":
+        record = _record(gate_dir)
+        record["owner_command_card_receipt"] = record["owner_command_card_receipt"].replace(_OWNER, "1" * 19)
+        _ = (gate_dir / "pending/release.json").write_text(json.dumps(record), encoding="utf-8")
+    elif change == "receipt-of-another-press":  # signed by the gate, but someone else's later press
+        record = _record(gate_dir)
+        other = _receipt(discord.message, tmp_path, presser="1" * 19, meaning="later", index=1)
+        record["owner_command_card_receipt"], record["owner_command_card_receipt_signature"] = (
+            other["receipt"], other["signature"])
+        _ = (gate_dir / "pending/release.json").write_text(json.dumps(record), encoding="utf-8")
+    elif change == "key-changed":
+        config = json.loads(skill_gate.INTEROP_CONFIG.read_text(encoding="utf-8"))
+        config["gate_receipt_public_key"] = _keys(tmp_path, "other")[1]
+        _ = skill_gate.INTEROP_CONFIG.write_text(json.dumps(config), encoding="utf-8")
+    else:
+        (gate_dir / "release-commands/card-heads" / ("a" * 40)).unlink()
 
     assert _authorize() == 1
     assert _decision() == 7
+
+
+def test_attach_carries_the_gates_receipt_only_when_the_gate_has_one(tmp_path: Path) -> None:
+    answers = {"/_gate/ask-receipt?message=1500000000000000010": (200, {"receipt": "{}", "signature": "c2ln"}),
+               "/_gate/ask-receipt?message=1500000000000000011": (404, {"error": "receipt-unknown"}),
+               "/_gate/ask-receipt?message=1500000000000000012": (403, {"error": "receipt-client-required"})}
+    asked: list[str] = []
+
+    class Gate(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's name
+            asked.append(self.path)
+            status, body = answers.get(self.path, (500, {}))
+            self.send_response(status)
+            self.end_headers()
+            _ = self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Gate)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        carried = {}
+        for message in ("1500000000000000010", "1500000000000000011", "1500000000000000012"):
+            plan = tmp_path / f"plan-{message}.json"
+            _ = plan.write_text("{}", encoding="utf-8")
+            url = f"https://discord.com/channels/{_GUILD}/{_THREAD}/{message}"
+            assert release_command.main(["attach", "--plan-file", str(plan), "--url", url, "--gate-receipt-url", base]) == 0
+            carried[message] = json.loads(plan.read_text(encoding="utf-8")).get("owner_command_card_receipt")
+        plan = tmp_path / "plan-no-gate.json"
+        _ = plan.write_text("{}", encoding="utf-8")
+        url = f"https://discord.com/channels/{_GUILD}/{_THREAD}/1500000000000000010"
+        assert release_command.main(["attach", "--plan-file", str(plan), "--url", url]) == 0
+    finally:
+        server.shutdown()
+        thread.join()
+    assert carried == {"1500000000000000010": {"receipt": "{}", "signature": "c2ln"},
+                       "1500000000000000011": None, "1500000000000000012": None}
+    assert "owner_command_card_receipt" not in json.loads(plan.read_text(encoding="utf-8"))
+    assert len(asked) == 3  # no URL, no question to the gate
 
 
 def test_one_owner_message_cannot_release_a_second_head(

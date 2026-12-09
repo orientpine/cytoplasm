@@ -371,6 +371,7 @@ def cmd_command(args: argparse.Namespace) -> int:
         raise ReleaseSpecError("plan file is not a JSON object")
     url = str(payload.get("owner_command_url", ""))
     transcript = payload.get("owner_command_transcript")
+    receipt = payload.get("owner_command_card_receipt")
     spec = spec_from_plan(payload, secrets.token_hex(16))
     try:
         link = release_command.parse_link(url)
@@ -382,7 +383,12 @@ def cmd_command(args: argparse.Namespace) -> int:
             transcript=transcript if isinstance(transcript, str) else None,
             fetch=lambda path: skill_gate._api("GET", path),  # noqa: SLF001
             card_bots=owner_origin.bot_ids(skill_gate.INTEROP_CONFIG, "card_bot_ids"),
+            receipt=receipt if isinstance(receipt, dict) else None,
+            receipt_key=release_command.receipt_key(skill_gate.INTEROP_CONFIG),
         )
+        # Before any supersede: a second release-ask card for this HEAD must not retire the record of the first.
+        if basis["owner_command_kind"] == "card":
+            release_command.claim_card_head(skill_gate.GATE_DIR, spec.head_sha, link.message_id)
     except (release_command.CommandRefused, ApprovalSurfaceError, OSError) as error:
         print(f"RELEASE-COMMAND-REFUSED: {error}", file=sys.stderr)
         return 4

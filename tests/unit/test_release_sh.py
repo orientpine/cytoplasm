@@ -223,6 +223,7 @@ def _run(
     env = {
         **os.environ,
         "RELEASE_REPO_ROOT": str(work),
+        "RELEASE_GATE_RECEIPT_URL": "",  # never ask a live egress gate from a test
         "RELEASE_APPROVAL_CMD": f"bash {approval}",
         "RELEASE_LOCAL_CI": str(local_ci),
         "RELEASE_DEPLOY_ALL": str(deploy_all),

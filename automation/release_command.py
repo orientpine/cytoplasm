@@ -7,16 +7,15 @@ the record is written (the owner's own non-bot message in the release server, at
 hours old, naming a release or a deploy, never used for another HEAD) and again, without
 the age limit, every time a deploy step asks the record to authorize a surface.
 
-Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." His tap on a Dori question card (dori ask) counts too, but
-since the 2026-12-09 lead decision (after two #293 reviews showed word checks on a card's question and option could not
-tell a release ask from a release mention, or "go" from "no"/"tomorrow") only a release-ask card does: the lead asks
-with the ``[release-ask]`` marker and a stored meaning (go/later/no) per option, and the fork's fold keeps the meanings
-line and writes the picked option's number and the tapper's user id into the card (``release_pick``). The link must name such a card from a
-bot in ``card_bot_ids``, folded by a button press of the owner, posted in the release server at most 24 hours ago, with
-meaning ``go``; nothing else on a card authorizes. Discord does not show who tapped, so this trusts the card as far as
-Discord shows it: the Dori listener folds only the owner's taps, and a card its own bot rewrote by hand would read the
-same. The record keeps the card text's sha256, the bot's id, the picked option and its meaning, and every later check
-refuses a card edited since.
+Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." His press on a release-ask card counts too (lead
+decisions 2026-12-09: card words cannot tell a release ask from a mention, or "go" from "no", so each option carries a
+meaning; and, after the owner's "답을 이렇게 반복하는건 하지마", no visible message may prove the press).
+The egress gate's bot posts the card (``/_gate/ask`` with meanings), sees the press on its own gateway session, checks
+the presser is the owner and keeps a receipt it signs with its Ed25519 key. The link must name such a card from a bot in
+``card_bot_ids``, posted in the release server at most 24 hours ago, and the plan must carry the gate's signed receipt
+for exactly that card: signature valid under the interop ``gate_receipt_public_key``, presser the owner, meaning
+``go``. One card authorizes one HEAD and one HEAD takes one card. The record keeps the card text's sha256, the bot's
+id, the signed receipt and the picked option; every later check re-verifies the receipt and refuses a card edited since.
 
 Nothing else about the release changes: the record still binds version, HEAD and every
 surface digest in its action hash, the tag is still signed on the workstation, and the
@@ -26,10 +25,12 @@ replay unchanged.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -47,89 +48,88 @@ BASIS: Final = "owner-command"
 #: Words that name a release. Short verbs such as "내" are deliberately absent: they turn up
 #: in unrelated owner messages, and a stray match here would cut and deploy a release.
 KEYWORD: Final = re.compile(r"릴리스|릴리즈|release|배포|deploy", re.IGNORECASE)
-#: A release-ask card (``dori ask --release-ask``, orientpine/omo-dori-mode-experimental#614; lead decision 2026-12-09 after
-#: two #293 reviews showed a card's words cannot tell a release ask from a mention, or "go" from "no"/"tomorrow"). No word
-#: of the question or the option is read. Once the owner taps an option the fork folds the card into one text:
-#:   "✅ **Q<n>** [release-ask] <question>\n-# [release-ask] meanings: 1=go 2=later 3=no\n"
-#:   "-# [release-ask] picked: <option number> by <tapper's user id>\n→ **<option>**\n-# <button word> · <when>"
-#: (the head may read "[<answered word>]" instead of ✅). The meanings and picked lines sit in the question part, which
-#: the egress gate leaves alone (it reads the last two lines as the answer). ``release_pick`` reads exactly that.
-RELEASE_ASK_MARKER: Final = "[release-ask]"
-_RELEASE_HEAD: Final = re.compile(r"(?:✅|\[[^\]\n]+\]) \*\*Q[1-9][0-9]*\*\* \[release-ask\] ")
-_MEANINGS: Final = re.compile(r"-# \[release-ask\] meanings: ([1-9][0-9]*=(?:go|later|no))((?: [1-9][0-9]*=(?:go|later|no))*)")
-_PICKED: Final = re.compile(r"-# \[release-ask\] picked: ([1-9][0-9]*) by ([1-9][0-9]{0,19})")
-
-
-#: Discord's own proof of the tap (2026-12-09, parent): a card folded by UPDATE_MESSAGE carries no interaction_metadata,
-#: so the fork answers the tap with a follow-up message on the interaction's token (dori-tools #6 does the same for its
-#: cards). Discord stamps that message with interaction_metadata {type 3 MESSAGE_COMPONENT, user: the presser,
-#: interacted_message_id: the card}, which the card's bot cannot write by itself. It proves the owner pressed a button of
-#: that card; which button is not in the metadata (no custom_id), so the option number stays the bot's fold.
-MESSAGE_COMPONENT: Final = 3
-_PROOF_SCAN: Final = 100
-
-
-def tap_proof(fetch: Callable[[str], object], channel_id: str, card_id: str, bot_id: str, owner_id: str) -> str | None:
-    """The id of the follow-up message Discord stamped for the owner's press on this card, or None.
-
-    Reads up to 100 messages after the card in its channel. Every message whose interaction_metadata names this card must
-    be a message-component follow-up from the card's bot naming the owner; one from anyone else refuses the card.
-    """
-    try:
-        rows = fetch(f"/channels/{channel_id}/messages?after={card_id}&limit={_PROOF_SCAN}")
-    except (OSError, ValueError, urllib.error.URLError):
-        raise CommandRefused("release-card-unverified: the card's channel could not be read") from None
-    if not isinstance(rows, list):
-        return None
-    proofs = [row for row in rows if isinstance(row, dict) and isinstance(row.get("interaction_metadata"), dict)
-              and str(row["interaction_metadata"].get("interacted_message_id")) == card_id]
-    if not proofs or not all(_owner_tap(row, bot_id, owner_id) for row in proofs):
-        return None
-    return min((str(row.get("id")) for row in proofs), key=int)
-
-
-def _owner_tap(row: Mapping[str, object], bot_id: str, owner_id: str) -> bool:
-    meta = row.get("interaction_metadata")
-    author = row.get("author")
-    user = meta.get("user") if isinstance(meta, dict) else None
-    return (isinstance(meta, dict) and meta.get("type") == MESSAGE_COMPONENT and isinstance(user, dict)
-            and str(user.get("id")) == owner_id and isinstance(author, dict) and str(author.get("id")) == bot_id
-            and str(row.get("id", "")).isdigit())
+#: A release-ask card (lead decision 2026-12-09, hc:t7m, after the owner's "답을 이렇게 반복하는건 하지마"):
+#: the egress gate's own bot posts it through ``/_gate/ask`` with one meaning (go/later/no) per option and, on the owner's
+#: press, only folds it; no message is posted as proof. The gate saw the press on its own Discord gateway session, checked
+#: the presser is the owner and wrote a receipt; ``release.sh`` fetches that receipt signed with the gate's Ed25519 key
+#: (``GET /_gate/ask-receipt``, fork orientpine/omo-dori-mode-experimental#619) and the node checks the signature with
+#: the gate's public key from its interop config (``gate_receipt_public_key``). No word of the card is read.
+RECEIPT_KIND: Final = "dori-gate/release-ask"
+RECEIPT_FIELDS: Final = ("app", "card", "channel", "guild", "index", "interaction", "kind", "meaning", "presser", "qid",
+                         "ts", "v")
+CARD_MAX_AGE_S: Final = 24 * 3600
+_DISCORD_EPOCH_MS: Final = 1420070400000
+_SNOWFLAKE: Final = re.compile(r"[1-9][0-9]{0,19}")
+_PUBLIC_KEY: Final = re.compile(r"-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n?")
+OPENSSL: Final = "/usr/bin/openssl"
 
 
 @dataclass(frozen=True, slots=True)
-class ReleasePick:
-    answer: str
-    number: int
+class GateReceipt:
+    """The owner's press on a release-ask card as the egress gate signed it."""
+
+    card: str
+    channel: str
+    guild: str
+    app: str
+    qid: str
+    option: int
     meaning: str
-    user: str
+    presser: str
+    interaction: str
 
 
-def release_pick(card: str) -> ReleasePick | None:
-    """The owner's tapped option of a folded release-ask card, or None for any other or malformed card.
+def receipt_key(config: Path) -> str:
+    """The gate's receipt public key (PEM) in an interop config; missing or malformed is none (no card release)."""
+    try:
+        value = json.loads(config.read_text(encoding="utf-8")).get("gate_receipt_public_key")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return value if isinstance(value, str) and _PUBLIC_KEY.fullmatch(value) else ""
 
-    Strict: the marker right after the question id, exactly one meanings line numbering its options 1..n in order with
-    go/later/no each, exactly one picked line with a number in 1..n, no other ``[release-ask]`` line, and a button
-    by-line (a typed answer carries no meaning).
-    """
-    from automation.owner_origin import CARD_ANSWER, CARD_ANSWER_WORDS
 
-    folded = CARD_ANSWER.fullmatch(card) if _RELEASE_HEAD.match(card) else None
-    if folded is None or folded["by"].casefold() not in CARD_ANSWER_WORDS or "\n" in folded["answer"]:
-        return None
-    marked = [line for line in folded["question"].split("\n") if RELEASE_ASK_MARKER in line]
-    meanings = [m for m in map(_MEANINGS.fullmatch, marked) if m]
-    picked = [p for p in map(_PICKED.fullmatch, marked) if p]
-    # The title line carries the marker too; every other marked line must be one meanings and one picked line.
-    if len(meanings) != 1 or len(picked) != 1 or len(marked) != 3:
-        return None
-    pairs = [item.split("=") for item in (meanings[0][1] + meanings[0][2]).split(" ")]
-    if [int(number) for number, _ in pairs] != list(range(1, len(pairs) + 1)):
-        return None
-    number = int(picked[0][1])
-    if number > len(pairs):
-        return None
-    return ReleasePick(folded["answer"], number, pairs[number - 1][1], picked[0][2])
+def signature_valid(data: bytes, signature: bytes, public_key: str) -> bool:
+    """Whether ``signature`` is the Ed25519 signature of ``data`` by ``public_key`` (openssl; any failure is no)."""
+    if len(signature) != 64 or not _PUBLIC_KEY.fullmatch(public_key):
+        return False
+    with tempfile.TemporaryDirectory(prefix="release-receipt-") as scratch:
+        key, message, signed = (Path(scratch) / name for name in ("key.pem", "receipt", "signature"))
+        _ = key.write_text(public_key, encoding="ascii")
+        _ = message.write_bytes(data)
+        _ = signed.write_bytes(signature)
+        try:
+            result = subprocess.run(
+                [OPENSSL, "pkeyutl", "-verify", "-pubin", "-inkey", str(key), "-rawin", "-in", str(message),
+                 "-sigfile", str(signed)], capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return result.returncode == 0 and b"Signature Verified Successfully" in result.stdout
+
+
+def gate_receipt(receipt: object, signature: object, public_key: str) -> GateReceipt:
+    """The fields of a gate receipt whose signature holds, or CommandRefused (release-card-unverified)."""
+    try:
+        signed = base64.b64decode(str(signature), validate=True)
+    except ValueError:
+        signed = b""
+    if not isinstance(receipt, str) or not signature_valid(receipt.encode(), signed, public_key):
+        raise CommandRefused("release-card-unverified: the gate receipt's signature does not hold")
+    try:
+        data = json.loads(receipt)
+    except json.JSONDecodeError:
+        data = None
+    if (not isinstance(data, dict) or tuple(sorted(data)) != RECEIPT_FIELDS or data["v"] != 1
+            or data["kind"] != RECEIPT_KIND or data["meaning"] not in ("go", "later", "no")
+            or type(data["index"]) is not int or data["index"] < 0 or not isinstance(data["qid"], str)
+            or not all(isinstance(data[name], str) and _SNOWFLAKE.fullmatch(data[name])
+                       for name in ("app", "card", "channel", "guild", "interaction", "presser"))):
+        raise CommandRefused("release-card-unverified: the gate receipt is not a release-ask receipt")
+    return GateReceipt(data["card"], data["channel"], data["guild"], data["app"], data["qid"], data["index"] + 1,
+                       data["meaning"], data["presser"], data["interaction"])
+
+
+def _posted(snowflake: str) -> float:
+    return ((int(snowflake) >> 22) + _DISCORD_EPOCH_MS) / 1000
 
 
 _LINK: Final = re.compile(
@@ -196,7 +196,7 @@ def _download(url: str) -> bytes:
 def verify(
     url: str, *, owner_id: str, guild_id: str, token: str, transcript: str | None,
     fetch: Fetch, download: Download | None = None, now: float | None = None,
-    card_bots: frozenset[str] = frozenset(),
+    card_bots: frozenset[str] = frozenset(), receipt: Mapping[str, object] | None = None, receipt_key: str = "",
 ) -> dict[str, str]:
     """Check the linked owner message and return the basis fields the record keeps.
 
@@ -204,10 +204,11 @@ def verify(
     (the inbox row the caller looked up); the record then keeps the audio and transcript
     digests so the words that authorized the release can be traced to that recording.
 
-    A card counts only as a folded release-ask card (``release_pick``) from a bot in ``card_bots``, tapped by the owner,
-    whose picked option means ``go``; its question and option words are not read.
+    A bot's message counts only as a release-ask card from a bot in ``card_bots`` with the egress gate's signed receipt
+    (``receipt``: ``{"receipt", "signature"}`` from ``GET /_gate/ask-receipt``, checked with ``receipt_key``) of the
+    owner's press on exactly that card picking an option that means ``go``; its question and option words are not read.
     """
-    from automation.owner_origin import OriginRefused, card_text, verify_owner_origin
+    from automation.owner_origin import OriginRefused, verify_owner_origin
 
     link = parse_link(url)
     if link.guild_id != guild_id:
@@ -219,47 +220,28 @@ def verify(
             seen[path] = fetch(path)
         return dict(seen[path])
 
+    fields = {
+        "approval_basis": BASIS,
+        "owner_command_guild_id": guild_id,
+        "owner_command_verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+    }
     try:
-        origin = verify_owner_origin(
-            link.channel_id, link.message_id, owner_id, token, now=now, fetch=cached,
-            card_answers=True, card_bots=card_bots,
-        )
+        message = cached(f"/channels/{link.channel_id}/messages/{link.message_id}", token)
+    except (OSError, ValueError, urllib.error.URLError):
+        raise CommandRefused("origin message could not be read; nothing was run") from None
+    author = message.get("author")
+    if isinstance(author, dict) and author.get("bot") is True:
+        return fields | _card_basis(link, message, cached, owner_id=owner_id, card_bots=card_bots, receipt=receipt,
+                                    receipt_key=receipt_key, now=time.time() if now is None else now)
+    try:
+        origin = verify_owner_origin(link.channel_id, link.message_id, owner_id, token, now=now, fetch=cached)
     except OriginRefused as error:
         raise CommandRefused(str(error)) from None
-    message = seen[f"/channels/{link.channel_id}/messages/{link.message_id}"]
     channel = seen[f"/channels/{link.channel_id}"]
     if str(channel.get("guild_id") or "") != guild_id:
         raise CommandRefused("owner command is not in the release server")
     content = str(message.get("content") or "").strip()
-    fields = {
-        "approval_basis": BASIS,
-        "owner_command_url": origin.link,
-        "owner_command_guild_id": guild_id,
-        "owner_command_verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-    }
-    author = message.get("author")
-    card = card_text(message) if isinstance(author, dict) and author.get("bot") is True else None
-    if card is not None:
-        picked = release_pick(card)
-        if picked is None:
-            raise CommandRefused("owner card is not a folded release-ask card with its option meanings")
-        if picked.user != owner_id:
-            raise CommandRefused("owner card answer is not the owner's own button press")
-        if picked.meaning != "go":
-            raise CommandRefused(f"owner picked a release-ask option meaning {picked.meaning}, not go")
-        proof = tap_proof(fetch, link.channel_id, link.message_id, str(author["id"]), owner_id)
-        if proof is None:
-            raise CommandRefused("release-card-unverified: no Discord interaction proof that the owner pressed this card")
-        fields |= {
-            "owner_command_card_proof_message_id": proof,
-            "owner_command_kind": "card",
-            "owner_command_card_sha256": _sha256(card.encode()),
-            "owner_command_card_bot_id": str(author["id"]),
-            "owner_command_card_answer": picked.answer,
-            "owner_command_card_option": str(picked.number),
-            "owner_command_card_meaning": picked.meaning,
-        }
-        return fields
+    fields["owner_command_url"] = origin.link
     if content:
         words = content
         fields |= {"owner_command_kind": "text", "owner_command_text_sha256": _sha256(content.encode())}
@@ -284,8 +266,78 @@ def verify(
     return fields
 
 
+def _card_basis(
+    link: Link, message: Mapping[str, object], cached: Callable[[str, str], dict], *, owner_id: str,
+    card_bots: frozenset[str], receipt: Mapping[str, object] | None, receipt_key: str, now: float,
+) -> dict[str, str]:
+    """The basis fields of a release-ask card the gate's signed receipt shows the owner pressed go on."""
+    from automation.interop.owner_message import discord_link
+    from automation.owner_origin import card_text
+
+    author = message.get("author")
+    bot = str(author.get("id")) if isinstance(author, dict) else ""
+    card = card_text(dict(message))
+    if (bot not in card_bots or message.get("webhook_id") or str(message.get("id")) != link.message_id
+            or str(message.get("channel_id")) != link.channel_id or card is None):
+        raise CommandRefused("owner command is a bot message but not a card of a listed card bot")
+    try:
+        channel = cached(f"/channels/{link.channel_id}", "")
+    except (OSError, ValueError, urllib.error.URLError):
+        raise CommandRefused("origin message could not be read; nothing was run") from None
+    if str(channel.get("guild_id") or "") != link.guild_id:
+        raise CommandRefused("owner command is not in the release server")
+    posted = _posted(link.message_id)
+    if not 0 <= now - posted <= CARD_MAX_AGE_S:
+        raise CommandRefused("owner card is older than 24 hours; ask the owner again")
+    if receipt is None:
+        raise CommandRefused("release-card-unverified: no gate receipt of the owner's press came with the card")
+    if not receipt_key:
+        raise CommandRefused("release-card-unverified: no gate_receipt_public_key in the interop config")
+    found = gate_receipt(receipt.get("receipt"), receipt.get("signature"), receipt_key)
+    if (found.card, found.channel, found.guild, found.app) != (link.message_id, link.channel_id, link.guild_id, bot):
+        raise CommandRefused("release-card-unverified: the gate receipt is for another card")
+    if found.presser != owner_id:
+        raise CommandRefused("owner card answer is not the owner's own button press")
+    if found.meaning != "go":
+        raise CommandRefused(f"owner picked a release-ask option meaning {found.meaning}, not go")
+    if not posted <= _posted(found.interaction) <= now + 60:
+        raise CommandRefused("release-card-unverified: the gate receipt's press is not after the card")
+    url = discord_link(space="guild", guild_id=link.guild_id, channel_id=link.channel_id, message_id=link.message_id).url
+    return {
+        "owner_command_url": url,
+        "owner_command_kind": "card",
+        "owner_command_card_sha256": _sha256(card.encode()),
+        "owner_command_card_bot_id": bot,
+        "owner_command_card_receipt": str(receipt["receipt"]),
+        "owner_command_card_receipt_signature": str(receipt["signature"]),
+        "owner_command_card_option": str(found.option),
+        "owner_command_card_meaning": found.meaning,
+    }
+
+
 def _ledger(gate_dir: Path, message_id: str) -> Path:
     return gate_dir / _COMMANDS_DIRNAME / message_id
+
+
+def _head_card(gate_dir: Path, head: str) -> Path:
+    return gate_dir / _COMMANDS_DIRNAME / "card-heads" / head
+
+
+def claim_card_head(gate_dir: Path, head: str, message_id: str) -> None:
+    """One release-ask card per release HEAD: a second card for the same HEAD is refused; the same card resumes."""
+    path = _head_card(gate_dir, head)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        used = path.read_text(encoding="utf-8").strip()
+        if used != message_id:
+            raise CommandRefused(f"{head[:12]} already has the release-ask card {used}") from None
+        return
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        _ = stream.write(message_id + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def claim(gate_dir: Path, message_id: str, head: str) -> None:
@@ -342,10 +394,11 @@ def write_record(path: Path, record: Mapping[str, str]) -> None:
 
 
 def probe(
-    record: Mapping[str, str], spec: ReleaseSpec, *, gate_dir: Path, owner_id: str, fetch: Fetch,
+    record: Mapping[str, str], spec: ReleaseSpec, *, gate_dir: Path, owner_id: str, fetch: Fetch, receipt_key: str = "",
 ) -> Probe:
     """Approved iff the record is intact, its command was claimed for this HEAD, and the
-    linked message is still the owner's own. A read failure is unverifiable, never approved."""
+    linked message is still the owner's own (a card: unedited, with its gate receipt still verifying).
+    A read failure is unverifiable, never approved."""
     if record.get("action_hash", "") != spec.action_hash():
         return Probe.BINDING_MISMATCH
     channel_id, message_id = record.get("channel_id", ""), record.get("message_id", "")
@@ -378,16 +431,15 @@ def probe(
                 or str(author.get("id")) != record.get("owner_command_card_bot_id")
                 or card is None or _sha256(card.encode()) != record.get("owner_command_card_sha256")):
             return Probe.BINDING_MISMATCH
-        proof_id = record.get("owner_command_card_proof_message_id", "")
-        if proof_id:
-            try:
-                proof = fetch(f"/channels/{channel_id}/messages/{proof_id}")
-            except (OSError, ValueError, urllib.error.URLError):
-                return Probe.UNVERIFIABLE
-            meta = proof.get("interaction_metadata")
-            if (not _owner_tap(proof, str(author.get("id")), owner_id) or not isinstance(meta, dict)
-                    or str(meta.get("interacted_message_id")) != message_id or str(proof.get("id")) != proof_id):
-                return Probe.BINDING_MISMATCH
+        try:
+            found = gate_receipt(record.get("owner_command_card_receipt"),
+                                 record.get("owner_command_card_receipt_signature"), receipt_key)
+            claimed = _head_card(gate_dir, spec.head_sha).read_text(encoding="utf-8").strip()
+        except (CommandRefused, OSError):
+            return Probe.BINDING_MISMATCH
+        if ((found.card, found.channel, found.app, found.presser, found.meaning, claimed)
+                != (message_id, channel_id, str(author.get("id")), owner_id, "go", message_id)):
+            return Probe.BINDING_MISMATCH
     elif str(author.get("id")) != owner_id or author.get("bot"):
         return Probe.BINDING_MISMATCH
     return Probe.APPROVED
@@ -407,7 +459,8 @@ def node_probe(record: Mapping[str, str], spec: ReleaseSpec) -> Probe:
         owner_id = skill_gate._owner_id()  # noqa: SLF001
     except SystemExit:
         return Probe.UNVERIFIABLE
-    return probe(record, spec, gate_dir=skill_gate.GATE_DIR, owner_id=owner_id, fetch=fetch)
+    return probe(record, spec, gate_dir=skill_gate.GATE_DIR, owner_id=owner_id, fetch=fetch,
+                 receipt_key=receipt_key(skill_gate.INTEROP_CONFIG))
 
 
 def inbox_transcript(inbox: Path, message_id: str) -> str | None:
@@ -440,8 +493,33 @@ def cmd_attach(args: argparse.Namespace) -> int:
     transcript = inbox_transcript(Path(args.inbox), link.message_id) if args.inbox else None
     if transcript is not None:
         payload["owner_command_transcript"] = transcript
+    receipt = fetch_gate_receipt(args.gate_receipt_url, link.message_id) if args.gate_receipt_url else None
+    if receipt is not None:
+        payload["owner_command_card_receipt"] = receipt
     path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
     return 0
+
+
+def fetch_gate_receipt(base: str, message_id: str) -> dict[str, str] | None:
+    """The egress gate's signed receipt of the owner's press on a release-ask card (``GET /_gate/ask-receipt``), or None.
+
+    A message the gate holds no receipt for (an owner's own message, another card) is 404 and carries none; any other
+    answer is noted on stderr and carries none either, so the node refuses a card without its receipt."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"{base.rstrip('/')}/_gate/ask-receipt?message={message_id}", timeout=10) as response:
+            value = json.loads(response.read(65536).decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            print(f"RELEASE-COMMAND: the gate gave no card receipt (HTTP {error.code})", file=sys.stderr)
+        return None
+    except (OSError, ValueError) as error:
+        print(f"RELEASE-COMMAND: the gate could not be asked for a card receipt ({type(error).__name__})", file=sys.stderr)
+        return None
+    if not isinstance(value, dict) or not all(isinstance(value.get(name), str) for name in ("receipt", "signature")):
+        print("RELEASE-COMMAND: the gate's card receipt answer is malformed", file=sys.stderr)
+        return None
+    return {"receipt": value["receipt"], "signature": value["signature"]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -451,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
     _ = attach.add_argument("--plan-file", required=True)
     _ = attach.add_argument("--url", required=True)
     _ = attach.add_argument("--inbox", default="")
+    _ = attach.add_argument("--gate-receipt-url", default="")
     args = parser.parse_args(argv)
     return cmd_attach(args)
 
