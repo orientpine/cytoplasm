@@ -31,7 +31,7 @@ from . import send_lock
 from .browser import AgentBrowser, BrowserError, unique_session_name
 from .config import PROJECT_ROOT, env_seconds, load_config, load_totp_secret
 from .login import LoginError, login
-from .folders import resolve_folder_uid, select_user_folders
+from .folders import resolve_folder_uid, select_drafts_folder, select_user_folders
 from .heal import backfill_bcc, backfill_large_links, prune_buttons
 from .resolve import parse_candidates, resolve_name
 from .scraper import INBOX_WAIT_S, SYNC_LARGE_DOWNLOAD_BUDGET_S, InboxScraper
@@ -167,7 +167,7 @@ def cmd_probe(args) -> int:
 
 
 
-_VALID_FOLDERS = ("inbox", "sent", "user", "all")
+_VALID_FOLDERS = ("inbox", "sent", "user", "drafts", "all")
 
 
 def _parse_folders(csv: str) -> list[str]:
@@ -359,6 +359,16 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
         scraper.sent_uid = sent_uid
     if all_folders or "inbox" in folders:
         counted[0] += _sync_folder(db, scraper, cfg, limit, PROJECT_ROOT, full_scan)
+    if not all_folders and "drafts" in folders:
+        # The drafts box (2026-12-09), read only: stored as folder 'drafts', which triage, the digest and the
+        # attachment archive never read.
+        drafts_uid = select_drafts_folder(browser)
+        if drafts_uid:
+            drafts_scraper = InboxScraper(
+                browser, cfg.attachments_dir, folder_label="drafts", all_folders=False,
+                large_download_budget_s=SYNC_LARGE_DOWNLOAD_BUDGET_S)
+            drafts_scraper.folder_uid = drafts_uid
+            counted[0] += _sync_folder(db, drafts_scraper, cfg, limit, PROJECT_ROOT, full_scan)
 
     if not all_folders and "sent" in folders:
         if sent_uid:
@@ -687,7 +697,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_sync.add_argument(
         "--folders", default="inbox,sent",
-        help="comma-separated folders to sync: inbox,sent,user; or all (default: inbox,sent). "
+        help="comma-separated folders to sync: inbox,sent,user,drafts; or all (default: inbox,sent). "
+             "drafts = the drafts box, stored as folder 'drafts' (read only, never triaged). "
              "user = the user folders (never trash, spam, drafts) within --since-days",
     )
     s_sync.add_argument(

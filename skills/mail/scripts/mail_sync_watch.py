@@ -125,7 +125,7 @@ def _now_scope(words: list[str]) -> list[str] | None:
 
     if not words:
         return _scope()
-    if words == ["--user-folders"]:
+    if words in (["--user-folders"], ["--drafts"]):
         return words
     if (len(words) == 3 and words[:2] == ["--user-folders", "--since-days"] and words[2].isdigit()
             and 1 <= int(words[2]) <= mail_user_folders_mode.MAX_SINCE_DAYS):
@@ -214,7 +214,7 @@ def now(words: list[str] | None = None) -> int:
     """YooDori's on-request collection: wait for a running one, then collect once."""
     scope = _now_scope(words or [])
     if scope is None:
-        print(f"MAIL-SYNC-NOW refused: --now takes only --user-folders "
+        print(f"MAIL-SYNC-NOW refused: --now takes only --drafts or --user-folders "
               f"[--since-days 1-{_folders_mode().MAX_SINCE_DAYS}]")
         return 2
     _load_env_secrets()

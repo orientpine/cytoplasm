@@ -117,7 +117,7 @@ def discover() -> tuple[list[Attachment], int, int]:
         SELECT a.uid, a.filename, a.local_path, a.first_seen,
                m.recv_date, COALESCE(m.folder, 'other') AS folder
         FROM attachments AS a LEFT JOIN messages AS m ON m.uid = a.uid
-        WHERE a.status = 'ok' ORDER BY a.uid, a.filename
+        WHERE a.status = 'ok' AND COALESCE(m.folder, 'other') != 'drafts' ORDER BY a.uid, a.filename
         """
     ).fetchall()
     source.close()

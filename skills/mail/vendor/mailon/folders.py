@@ -319,6 +319,8 @@ EXCLUDED_FOLDER_NAMES = frozenset({
 #: the system folders have their own types (inbox 1, sent 4, drafts 5, trash 7, spam 91, ...).
 USER_FOLDER_ACTION_TYPE = 20
 MAIL_FOLDER_TYPE = 0
+#: The drafts (임시보관함) system folder's ``actionType`` in the same tree.
+DRAFTS_ACTION_TYPE = 5
 
 _TREE_NODES_JS = r"""
 (() => {
@@ -363,6 +365,25 @@ def select_user_folders(browser: FolderBrowser, *, exclude_uids: set[str]) -> di
         else:
             chosen[uid] = name
     return chosen
+
+
+def select_drafts_folder(browser: FolderBrowser) -> str | None:
+    """folderUid of the drafts system folder (2026-12-09, read-only collection), or None.
+
+    Exactly one tree node must be the drafts system folder (``actionType`` 5, mail folder type, numeric
+    uid); an unreadable tree, none or more than one collects nothing (fail-closed)."""
+    try:
+        nodes = json.loads(_unwrap(browser.eval_js(_TREE_NODES_JS)))
+    except Exception as error:
+        log.warning("folder tree read failed: %s; drafts not collected", str(error)[:150])
+        return None
+    found = [str(node.get("nodeId") or "") for node in nodes if isinstance(node, dict)
+             and node.get("actionType") == DRAFTS_ACTION_TYPE and node.get("folderType") == MAIL_FOLDER_TYPE
+             and str(node.get("nodeId") or "").isdigit()] if isinstance(nodes, list) else []
+    if len(found) != 1:
+        log.warning("drafts folder not found exactly once in the folder tree (%d); drafts not collected", len(found))
+        return None
+    return found[0]
 
 
 def resolve_folder_uid(

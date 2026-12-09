@@ -106,8 +106,9 @@ def _mailon_failure(command: str, rc: int, stderr: str, **extra) -> int:
 def cmd_list(args) -> int:
     cfg = _cfg()
     sync_info = None
-    if args.all_folders and args.user_folders:
-        return _error("list", "usage_error", "--all-folders 또는 --user-folders 중 하나만.")
+    drafts = bool(getattr(args, "drafts", False))
+    if sum((args.all_folders, args.user_folders, drafts)) > 1:
+        return _error("list", "usage_error", "--all-folders · --user-folders · --drafts 중 하나만.")
     if args.since_days is not None and not (
             args.user_folders and 1 <= args.since_days <= mail_user_folders_mode.MAX_SINCE_DAYS):
         return _error("list", "usage_error", f"--since-days 1-{mail_user_folders_mode.MAX_SINCE_DAYS} 은 --user-folders 와 함께만.")
@@ -116,7 +117,7 @@ def cmd_list(args) -> int:
             ["--folders", "all"] if args.all_folders else []
         ) + (["--folders", "inbox,sent,user", "--since-days",
               str(args.since_days or mail_user_folders_mode.DEFAULT_SINCE_DAYS)]
-             if args.user_folders else [])
+             if args.user_folders else []) + (["--folders", "drafts"] if drafts else [])
         # One sync writes the store at a time (issue #256): wait for a running collection.
         held = collection_lock(SYNC_LOCK_WAIT_SECONDS)
         if held is None:
@@ -137,7 +138,10 @@ def cmd_list(args) -> int:
                              stderr_bytes=len(err.encode("utf-8")),
                              note=SYNC_FALLBACK_NOTE)
     if args.all_folders:
-        where, params = "1 = 1", ()
+        # The drafts box is the owner's unsent mail: read only through --drafts, never by triage or the digest.
+        where, params = "folder != ?", ("drafts",)
+    elif drafts:
+        where, params = "folder = ?", ("drafts",)
     elif args.user_folders:
         where, params = _user_folder_where(cfg)
     else:
@@ -157,6 +161,7 @@ def cmd_list(args) -> int:
     }
     payload.update({"scope": "all-folders"} if args.all_folders else {})
     payload.update({"scope": "user-folders"} if args.user_folders else {})
+    payload.update({"scope": "drafts"} if drafts else {})
     return _emit(payload, 0)
 
 
@@ -354,6 +359,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--since-days", type=int, default=None,
                    help="with --user-folders --sync: days back the user folders are collected "
                         f"(1-{mail_user_folders_mode.MAX_SINCE_DAYS}, default 7)")
+    s.add_argument("--drafts", action="store_true", default=False,
+                   help="the drafts box (임시보관함) only, read-only; with --sync collect it first")
     s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("get", help="one mail by uid")
