@@ -174,7 +174,7 @@ USAGE = ("YooDori gate: calendar <days 1-31> [query...], mail-list <n 1-50>,\n"
          "Dashboard order: order-status <n> <" + "|".join(ORDER_STATUSES) + ">"
          " [--dori <name>] [--post-url <https link>] [--note <text>].\n"
          "Dashboard todo done: todo-done <pb-<12 hex>-<n>> [--note <text, 1-200>] (completion only;\n"
-         "  already done = no change, prints ALREADY; recorded as 유돌).\n"
+         "  already done = no change, prints ALREADY; recorded as 짱돌).\n"
          "Dashboard reads: todo-list [--open] [--json], order-list [--open] [--json] (read-only; no mail\n"
          "  sender, body or address, no order author login or device; long text is cut).\n"
          "Private upload: stage <name> [--name <display name>] (file bytes on SSH stdin, at most 256 MiB;\n"
@@ -398,15 +398,15 @@ MAX_NOTE = 512 * 1024
 def memory_copy_job(body: Path) -> Job:
     argv = ["/usr/bin/python3", "-m", "automation.obsidian_write", "write-now",
             "--relpath", MEMORY_COPY_RELPATH, "--body-file", str(body),
-            "--title", "유돌 기억 자동 사본",
+            "--title", "짱돌 기억 자동 사본",
             "--origin-channel-id", "owner-policy", "--origin-message-id", "Q241-daily-memory-copy"]
-    return Job("memory-copy", argv, True, "유돌 기억 자동 사본", 600, "owner-policy",
+    return Job("memory-copy", argv, True, "짱돌 기억 자동 사본", 600, "owner-policy",
                "Q241-daily-memory-copy", "yoodori-memory", WRITTEN, False)
 
 
 # Owner Q244 (2026-10-18 21:03 KST): one daily note of the owner's #yoodori conversation
 # (decisions, todos, facts) so recall indexes it. Same switch and summary path as Q241.
-DAY_SUMMARY_DIR = "000_PARA/Resource/유돌 대화 요약"
+DAY_SUMMARY_DIR = "000_PARA/Resource/짱돌 대화 요약"
 _DAY = re.compile(r"20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])")
 # Outside people's contacts must not reach the vault: an address or phone number refuses the note.
 _CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+|\b0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}\b")
@@ -417,9 +417,9 @@ def day_summary_job(day: str, body: Path) -> Job:
         raise Refused("summary contains an e-mail address or phone number")
     relpath = f"{DAY_SUMMARY_DIR}/{day}.md"
     argv = ["/usr/bin/python3", "-m", "automation.obsidian_write", "write-now",
-            "--relpath", relpath, "--body-file", str(body), "--title", f"유돌 대화 요약 {day}",
+            "--relpath", relpath, "--body-file", str(body), "--title", f"짱돌 대화 요약 {day}",
             "--origin-channel-id", "owner-policy", "--origin-message-id", "Q244-daily-conversation-summary"]
-    return Job("day-summary", argv, True, f"유돌 대화 요약 {day}", 600, "owner-policy",
+    return Job("day-summary", argv, True, f"짱돌 대화 요약 {day}", 600, "owner-policy",
                "Q244-daily-conversation-summary", "yoodori-memory", WRITTEN, False)
 
 
@@ -704,11 +704,11 @@ def card_withdraw(args: list[str]) -> list[str]:
     if not posted_by_gate(args[0]):
         raise Refused("not a mail card YooDori posted through this gate (or no such card)")
     return ["/usr/bin/python3", str(LIVE / "mail/scripts/triage_cli.py"), "withdraw",
-            "--draft", args[0], "--reason", reason, "--by", "유돌"]
+            "--draft", args[0], "--reason", reason, "--by", "짱돌"]
 
 
 def order_status(args: list[str]) -> list[str]:
-    """``order-update`` argv for one dashboard order; the writer is always 유돌."""
+    """``order-update`` argv for one dashboard order; the writer is always 짱돌."""
     if len(args) < 2 or not _ORDER_NUMBER.fullmatch(args[0]) or args[1] not in ORDER_STATUSES:
         raise Refused("order-status needs <n> <" + "|".join(ORDER_STATUSES) + ">")
     rest, values = args[2:], {}
@@ -724,7 +724,7 @@ def order_status(args: list[str]) -> list[str]:
         values[flag] = value
     pairs = [word for pair in values.items() for word in pair]
     return ["/usr/bin/python3", "-m", "automation.project_board", "order-update", args[0],
-            "--status", args[1], *pairs, "--by", "유돌"]
+            "--status", args[1], *pairs, "--by", "짱돌"]
 
 
 def todo_done(args: list[str]) -> list[str]:
@@ -739,7 +739,7 @@ def todo_done(args: list[str]) -> list[str]:
                              or _NOTE_SHELL.search(note)):
         raise Refused(f"--note must be 1-{_TODO_NOTE_LIMIT} characters on one line without shell characters")
     return ["/usr/bin/python3", "-m", "automation.project_board", "progress", args[0], "--status", "완료",
-            *(["--note", note] if note is not None else []), "--by", "유돌"]
+            *(["--note", note] if note is not None else []), "--by", "짱돌"]
 
 
 def build(words: list[str]) -> tuple[str, list[str], Path]:

@@ -25,7 +25,7 @@ REASON = "superseded-by-newer-draft"
 NOTICE = "🔁 새 판으로 대체됨 — 이 카드는 실행되지 않습니다. 아래 새 카드에서 승인해 주세요."
 WITHDRAWN = "withdrawn-by-requester"
 SHARE_MOVED = "drive-share-folder-moved"
-SHARE_MOVED_NOTICE = "⛔ 드라이브 공유 폴더가 바뀌어 닫은 카드 — 이 메일은 나가지 않습니다. 유돌에게 새 카드를 요청해 주세요."
+SHARE_MOVED_NOTICE = "⛔ 드라이브 공유 폴더가 바뀌어 닫은 카드 — 이 메일은 나가지 않습니다. 짱돌에게 새 카드를 요청해 주세요."
 #: Why a finished card can no longer be withdrawn, in the words the requester reads (2026-11-27:
 #: 4803bb, already replaced by 877274, was refused with only "상태=expired").
 _FINISHED = {

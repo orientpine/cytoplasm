@@ -261,9 +261,9 @@ def approval_surface_lines(spec: ReleaseView) -> list[str]:
             if wrapper_hosts
             else []
         ),
-        *(["도리 전환 켬: 노드 agent 게이트웨이가 #agent-chat 무시(유돌이 받음)",
-           f"유돌 게이트: 카드 올리기 명령 {YOODORI_CARD_COMMAND_COUNT}개 추가(실행 권한 없음)",
-           f"유돌 게이트: Gmail 읽기 {YOODORI_GMAIL_READ_COUNT}개 추가"] if any(
+        *(["도리 전환 켬: 노드 agent 게이트웨이가 #agent-chat 무시(짱돌이 받음)",
+           f"도리 게이트: 카드 올리기 명령 {YOODORI_CARD_COMMAND_COUNT}개 추가(실행 권한 없음)",
+           f"도리 게이트: Gmail 읽기 {YOODORI_GMAIL_READ_COUNT}개 추가"] if any(
             name.startswith(DORI_SURFACE_PREFIX) for name, _digest in spec.surface_digests
         ) else []),
         *([RELAY_LINE] if any(name == RELAY_SURFACE for name, _digest in spec.surface_digests) else []),
@@ -271,7 +271,7 @@ def approval_surface_lines(spec: ReleaseView) -> list[str]:
           if any(name == GATEWAY_STOP_SURFACE for name, _digest in spec.surface_digests) else []),
         *[
             f"채널 합치기: 노드의 대화(#agent-chat)·알림(#notifications)을 채널 "
-            f"{name.removeprefix(YOODORI_CHANNEL_PREFIX)}(유돌 채널)로"
+            f"{name.removeprefix(YOODORI_CHANNEL_PREFIX)}(짱돌 채널)로"
             for name, _digest in spec.surface_digests if name.startswith(YOODORI_CHANNEL_PREFIX)
         ],
         *(["검색 잠깐 끊김(~1분)·되돌림 있음"] if any(
@@ -366,7 +366,7 @@ def render_v7(spec: ReleaseView) -> str:
     if spec.major_note:
         facts.append(spec.major_note)
     facts.append(f"승인 식별값: `{spec.action_hash()}`")
-    facts.append("자세한 건 유돌에게 물어보면 올려요")
+    facts.append("자세한 건 짱돌에게 물어보면 올려요")
     try:
         return render(OwnerMessage(
             subject_key=spec.version, subject=f"릴리스 {spec.version} 배포 승인",
@@ -409,7 +409,7 @@ def render_v8(spec: ReleaseView) -> str:
     if spec.major_note:
         facts.append(spec.major_note)
     facts.append(f"승인 식별값: `{spec.action_hash()}`")
-    facts.append("자세한 건 유돌에게 물어보면 올려요")
+    facts.append("자세한 건 짱돌에게 물어보면 올려요")
     try:
         return render(OwnerMessage(
             subject_key=spec.version, subject=f"릴리스 {spec.version} 배포 승인",

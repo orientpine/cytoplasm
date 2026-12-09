@@ -274,7 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     confirm.add_argument("--injection-file", default="")
     confirm.set_defaults(func=cmd_confirm)
 
-    write = sub.add_parser("write", help="형 명령 쓰기 — 유돌 게이트가 형 메시지를 확인한 뒤에만(카드 없음)")
+    write = sub.add_parser("write", help="형 명령 쓰기 — 도리 게이트가 형 메시지를 확인한 뒤에만(카드 없음)")
     for flag in ("--title", "--tags", "--links", "--slug", "--body", "--body-file"):
         write.add_argument(flag)
     write.add_argument("--edit", metavar="SLUG")

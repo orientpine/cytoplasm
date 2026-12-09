@@ -41,7 +41,7 @@ def node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _argv(draft_id: str = DRAFT, reason: str = REASON) -> list[str]:
-    return [PY, TRIAGE, "withdraw", "--draft", draft_id, "--reason", reason, "--by", "유돌"]
+    return [PY, TRIAGE, "withdraw", "--draft", draft_id, "--reason", reason, "--by", "짱돌"]
 
 
 @pytest.mark.parametrize("line", [

@@ -75,7 +75,7 @@ def notify_exhausted(text: str) -> bool:
         fact=text,
         location=Ref(scope="resource", search=("Drive", "기관메일 첨부 보관 폴더")),
         owner=Action("none"),
-        agent_next="유돌이 원인과 시도 내역을 확인하고, 해결하지 못하면 페어 채널에서 짱도리에게 요청합니다.",
+        agent_next="짱돌이 원인과 시도 내역을 확인합니다.",
         recovery="not_applicable",
         detail=Result("executed"),
     )

@@ -102,7 +102,7 @@ def test_a_card_whose_folder_moved_closes_before_the_owner_decides(card, capsys)
     assert (record["status"], record["expired_reason"]) == ("expired", "drive-share-folder-moved")
     assert sends == [] and "새 카드" in fake.contents[stored["message_id"]]
     assert f"EXPIRED draft={stored['id']} reason=drive-share-folder-moved" in capsys.readouterr().out
-    assert any(method == "POST" and "유돌에게 새 카드" in str(payload) for method, _p, payload in posts)
+    assert any(method == "POST" and "짱돌에게 새 카드" in str(payload) for method, _p, payload in posts)
 
 
 def test_a_card_in_the_current_root_waits_for_the_owner(card) -> None:
@@ -124,4 +124,4 @@ def test_the_owner_reads_why_a_refused_folder_stopped_the_mail() -> None:
     text = mail_send_retry.failure_text(
         {"subject": "s", "to": "t", "id": "i", "last_error": {
             "error_code": "drive_share_failed", "stage": "drive_share", "cause": "drive_folder_refused"}}, "x")
-    assert "유돌에게 새 카드" in text
+    assert "짱돌에게 새 카드" in text

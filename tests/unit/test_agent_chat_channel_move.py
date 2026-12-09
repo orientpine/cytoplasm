@@ -65,7 +65,7 @@ def test_release_card_binds_target_channel_and_only_adds_line_when_on() -> None:
     module = importlib.import_module("automation.release_spec")
     plain = _spec()
     enabled = _spec(module.yoodori_channel_surface(NEW))
-    line = f"채널 합치기: 노드의 대화(#agent-chat)·알림(#notifications)을 채널 {NEW}(유돌 채널)로"
+    line = f"채널 합치기: 노드의 대화(#agent-chat)·알림(#notifications)을 채널 {NEW}(짱돌 채널)로"
     # When / Then
     assert line not in plain.render()
     assert enabled.render().count(line) == 1

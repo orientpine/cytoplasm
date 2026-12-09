@@ -44,7 +44,7 @@ def test_v7_card_fits_twelve_lines_and_keeps_all_approval_facts() -> None:
     assert len(rendered) <= 1900
     assert all(value in rendered for value in (
         spec.version, spec.head_sha[:12], spec.action_hash(), spec.major_note,
-        "자세한 건 유돌에게 물어보면 올려요", *approval_surface_lines(spec),
+        "자세한 건 짱돌에게 물어보면 올려요", *approval_surface_lines(spec),
     ))
     assert "package-00" not in rendered
     assert spec.detail_messages() == ()

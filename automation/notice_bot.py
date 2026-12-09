@@ -18,9 +18,9 @@ from automation.node_config import NodeConfig, NodeConfigError, load_node_config
 
 TOKEN_KEY: Final = "DISCORD_BOT_TOKEN"
 OVERRIDE: Final = ".hermes/notice-bot.json"
-NOTICE: Final = "발신 봇: 유돌(덮어씀)"
+NOTICE: Final = "발신 봇: 도리 알림 봇(덮어씀)"
 SURFACE: Final = "notice-bot:yoodori"
-CARD_LINE: Final = "발신 봇 바꾸기: 노드 알림·승인 카드를 유돌 봇으로 보냄(Agent·Peer·Ops 봇은 아무것도 보내지 않음)"
+CARD_LINE: Final = "발신 봇 바꾸기: 노드 알림·승인 카드를 도리 알림 봇으로 보냄(Agent·Peer·Ops 봇은 아무것도 보내지 않음)"
 FAULT_PREFIX: Final = "fault-channel:"
 FAULT_CARD_LINE: Final = "고장 알림: 정기 작업·doctor는 짱돌 받은편지함으로, 나머지는 #dori-pair 로"
 RELEASE_PREFIX: Final = "release-notice-channel:"

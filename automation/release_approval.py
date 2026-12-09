@@ -539,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--gateway-retirement", choices=("retired",), help="백업 검증 뒤 퇴역 비용 게이트웨이 제거")
     plan.add_argument("--yoodori-channel", metavar="CHANNEL_ID", help="릴리스가 선택한 대화·알림 채널")
     plan.add_argument("--notice-bot", metavar="DIGEST", help="발신 자격증명 SHA-256만 승인에 바인딩")
-    plan.add_argument("--fault-channel", metavar="CHANNEL_ID", help="고장 알림을 유돌·리드 페어 채널로")
+    plan.add_argument("--fault-channel", metavar="CHANNEL_ID", help="고장 알림을 페어 채널로(정기 작업·doctor는 짱돌 받은편지함)")
     plan.add_argument("--release-notice-channel", metavar="CHANNEL_ID", help="릴리스 적용 안내 한 줄만 이 채널로")
     plan.add_argument("--auto-write", action="append", help="카드 없이 쓰는 생산자 종류")
     plan.add_argument("--ledger", choices=("on",), help="Hermes 카드를 검증 후 작은 장부로 이관")

@@ -259,7 +259,7 @@ def test_the_yoodori_gate_writes_order_status_through_fixed_argv() -> None:
                                   "--post-url", "https://chat.example/room/9", "--note", "조사 시작"])
     assert (name, cwd) == ("order-status", gate.RELEASE)
     assert argv == ["/usr/bin/python3", "-m", "automation.project_board", "order-update", "12", "--status", "처리 중",
-                    "--dori", "공돌", "--post-url", "https://chat.example/room/9", "--note", "조사 시작", "--by", "유돌"]
+                    "--dori", "공돌", "--post-url", "https://chat.example/room/9", "--note", "조사 시작", "--by", "짱돌"]
     for words in (["order-status", "0", "끝"], ["order-status", "1", "완료"], ["order-status", "1", "끝", "--by", "형"],
                   ["order-status", "1", "끝", "--post-url", "javascript:alert(1)"],
                   ["order-status", "1", "끝", "--dori", "x" * 21], ["order-status", "1", "끝", "--note"]):
@@ -274,8 +274,8 @@ def test_the_yoodori_gate_marks_one_dashboard_todo_done_through_fixed_argv() -> 
     name, argv, cwd = gate.build(["todo-done", TODO_ID, "--note", "지시 9 끝"])
     assert (name, cwd) == ("todo-done", gate.RELEASE)
     assert argv == ["/usr/bin/python3", "-m", "automation.project_board", "progress", TODO_ID, "--status", "완료",
-                    "--note", "지시 9 끝", "--by", "유돌"]
-    assert gate.build(["todo-done", TODO_ID])[1][-4:] == ["--status", "완료", "--by", "유돌"]
+                    "--note", "지시 9 끝", "--by", "짱돌"]
+    assert gate.build(["todo-done", TODO_ID])[1][-4:] == ["--status", "완료", "--by", "짱돌"]
     for words in (["todo-done"], ["todo-done", "pb-1-1"], ["todo-done", "pb-9E9899A8A04B-1"],
                   ["todo-done", TODO_ID + "x"], ["todo-done", "../pb-9e9899a8a04b-1"],
                   ["todo-done", TODO_ID, "--status", "열림"], ["todo-done", TODO_ID, "--by", "형"],

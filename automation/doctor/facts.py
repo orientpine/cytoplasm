@@ -149,7 +149,7 @@ def _yoodori_probe(token: str, config: Path | None, channel: str) -> tuple[Check
         ("yoodori", "agent_chat_channel_id", channel),
         ("approvals", "personal_approvals_channel_id", channel),
     ):
-        requirement = checks.ChannelRequirement(role, role, key, "유돌 대화·통지 또는 릴리스 승인")
+        requirement = checks.ChannelRequirement(role, role, key, "짱돌 대화·통지 또는 릴리스 승인")
         channel_id = value if isinstance(value, str) and value else None
         response = fetch(f"/channels/{channel_id}") if channel_id else None
         history = fetch(f"/channels/{channel_id}/messages?limit=1") if response and response.status == 200 else None

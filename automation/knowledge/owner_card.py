@@ -18,7 +18,7 @@ RELPATH: Final = "000_PARA/Resource/유돌 기억 자동 사본.md"
 MIRROR: Final = Path(".hermes/obsidian-mirror")
 SECTION: Final = "## system/ 카드 줄"
 KEY: Final = f"obsidian:{RELPATH}#owner-card"
-TITLE: Final = "소유자 카드 (유돌 기억 사본)"
+TITLE: Final = "소유자 카드 (짱돌 기억 사본)"
 CARD_CHARS: Final = 3000
 
 Group = tuple[str, list[dict[str, Any]]]

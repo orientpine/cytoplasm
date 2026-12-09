@@ -37,13 +37,14 @@ def test_switch_refuses_every_nonliteral_value(tmp_path: Path, value: bytes) -> 
 
 @pytest.mark.parametrize(("version", "card_digest"), [
     (6, "a3d23a31938565414513f51e72115cf36b2161c618223bcdf56b3d279127478d"),
-    (7, "ac3d2206975a926b2493be154e3049c38f8b650eede85f5923ebc57b573d3b02"),
-    (8, "ac3d2206975a926b2493be154e3049c38f8b650eede85f5923ebc57b573d3b02"),
+    (7, "05a845c43164cd7591fc6625ca902161fd4695824c93f1b79c408dd5ad375243"),
+    (8, "05a845c43164cd7591fc6625ca902161fd4695824c93f1b79c408dd5ad375243"),
 ])
 def test_absent_switch_preserves_shipped_card_bytes_and_hash(
     tmp_path: Path, version: int, card_digest: str,
 ) -> None:
-    # Digests captured from the unchanged b8a06c3 release renderer and this fixed fixture.
+    # Digests captured from the unchanged b8a06c3 release renderer and this fixed fixture; v7/v8 re-captured
+    # 2026-12-09 when the card footer moved from 유돌 to 짱돌 (only that line changed, the action hash did not).
     assert retirement.release_switch(tmp_path) == "active"
     base = replace(_spec(), render_version=version)
     assert base.action_hash() == "fb17cdbb60ccb11840684527a1daeffc94c7b69b1e6035c10662c7f7143b6dfc"
