@@ -37,9 +37,10 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # orientpine/omo-dori-mode-experimental#612) answers a component interaction with the UPDATE_MESSAGE fold only when the
 # interaction's member is the configured owner, on its own ask card in an allowed channel, never twice; anyone else
 # gets an ephemeral refusal. Nothing in this repo can re-check that, so the fold is read only from a bot listed in the
-# interop config's ``card_bot_ids`` (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"), and the release
-# record says which kind of card it was.
-GATE_CARD_ANSWER = re.compile(r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>[1-9][0-9]*\. (?s:.+?))\*\*")
+# interop config's ``card_bot_ids`` (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"). It carries no
+# option meaning, so it never authorizes a release (``release_command.RELEASE_ASK_FOLD``), only the node gate's jobs.
+GATE_CARD_ANSWER = re.compile(
+    r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
 COMPONENTS_V2 = 1 << 15
 CARD_TEXT_MAX = 4000  # Discord's card text limit; longer text is no card and is never matched
 
@@ -144,21 +145,20 @@ def card_text(message: dict) -> str | None:
     return str(inner[0].get("content", ""))
 
 
-def card_answer(content: str, *, gate_fold: bool = False) -> tuple[str, str, bool] | None:
-    """(question, answer, read as the gate's fold) of a card the owner's tap folded: the fork's button by-line, or
-    (``gate_fold``) the dori-gate's fold; None for anything else (an open card, a typed answer, an empty answer, an
-    over-long text)."""
+def card_answer(content: str, *, gate_fold: bool = False) -> tuple[str, str] | None:
+    """(question, answer) of a card the owner's tap folded: the fork's button by-line, or (``gate_fold``) the
+    dori-gate's one-line fold; None for anything else (an open card, a typed answer, an empty answer, an over-long
+    text, a second answer line)."""
     if len(content) > CARD_TEXT_MAX:
         return None
     answered = CARD_ANSWER.fullmatch(content)
     if answered is not None and answered["by"].casefold() not in CARD_ANSWER_WORDS:
         return None
-    folded_by_gate = answered is None and gate_fold
-    if folded_by_gate:
+    if answered is None and gate_fold:
         answered = GATE_CARD_ANSWER.fullmatch(content)
     if answered is None or not answered["answer"].strip():
         return None
-    return answered["question"], answered["answer"], folded_by_gate
+    return answered["question"], answered["answer"]
 
 
 def bot_ids(config: Path, key: str) -> frozenset[str]:

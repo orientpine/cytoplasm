@@ -71,7 +71,8 @@ def _gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discord: FakeDiscord)
     (gate_dir / "pending").mkdir(parents=True)
     interop = tmp_path / "config.json"
     _ = interop.write_text(
-        json.dumps({"owner_id": _OWNER, "deploy_approvals_channel_id": _APPROVALS}), encoding="utf-8",
+        json.dumps({"owner_id": _OWNER, "deploy_approvals_channel_id": _APPROVALS, "card_bot_ids": [_CARD_BOT]}),
+        encoding="utf-8",
     )
     monkeypatch.setattr(skill_gate, "GATE_DIR", gate_dir)
     monkeypatch.setattr(skill_gate, "INTEROP_CONFIG", interop)
@@ -113,6 +114,23 @@ def _card(question: str, answer: str, *, by: str = "버튼", seconds_ago: float 
 
 Q849 = "짱돌 받는 길 켜진 거 확인되면 바로 내"
 _GATE_BOT = "1500000000000000006"
+
+
+def _fold(question: str, answer: str, *, meanings: str | None = "1=go 2=later 3=no", picked: str | None = "1",
+          user: str = _OWNER, by: str = "버튼", marker: bool = True, extra: str = "") -> str:
+    """The text the fork (#614) folds a tapped ``dori ask --release-ask`` card into."""
+    lines = [f"✅ **Q37** {'[release-ask] ' if marker else ''}{question}"]
+    lines += [f"-# [release-ask] meanings: {meanings}"] if meanings is not None else []
+    lines += [f"-# [release-ask] picked: {picked} by {user}"] if picked is not None else []
+    lines += [extra] if extra else []
+    return "\n".join(lines) + f"\n→ **{answer}**\n-# {by} · 12. 9. 23:01"
+
+
+def _ask(question: str, answer: str, *, card: dict[str, object] | None = None, **fold: object) -> dict[str, object]:
+    """A folded release-ask card message (the card's bot, components v2, one container holding one text)."""
+    message = _card(question, answer, **(card or {}))
+    message["components"] = [{"type": 17, "components": [{"type": 10, "content": _fold(question, answer, **fold)}]}]
+    return message
 
 
 def _gate_card(question: str, answer: str, *, author: str = _GATE_BOT) -> dict[str, object]:
@@ -221,20 +239,22 @@ def test_a_message_that_cannot_command_a_release_records_nothing(
     assert _authorize() == 2
 
 
-def test_the_owners_tap_on_a_release_card_records_the_release_and_authorizes_its_surfaces(
+def test_the_owners_go_pick_on_a_release_ask_card_records_the_release_and_authorizes_its_surfaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." The card is another Dori bot's, not the node's own.
-    discord = FakeDiscord(_card("사이토플라즘 릴리스 낼까? 들어갈 것: #237 + #238", "릴리스 해"))
+    # 2026-12-09 lead decision: only a marked release-ask card whose picked option means go; its words are not read.
+    discord = FakeDiscord(_ask("사이토플라즘 v1.4 낼까? 들어갈 것: #293", "응, 지금"))
     gate_dir = _gate(tmp_path, monkeypatch, discord)
 
     assert _command(_plan(tmp_path, discord.message)) == 0
 
     record = _record(gate_dir)
-    text = "✅ **Q37** 사이토플라즘 릴리스 낼까? 들어갈 것: #237 + #238\n→ **릴리스 해**\n-# 버튼 · 11. 12. 15:04"
+    text = _fold("사이토플라즘 v1.4 낼까? 들어갈 것: #293", "응, 지금")
     assert record["owner_command_kind"] == "card"
     assert record["owner_command_card_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     assert record["owner_command_card_bot_id"] == _CARD_BOT
+    assert (record["owner_command_card_answer"], record["owner_command_card_option"],
+            record["owner_command_card_meaning"]) == ("응, 지금", "1", "go")
     assert discord.posts == []
     assert _decision() == 0
     assert _authorize() == 0
@@ -243,29 +263,23 @@ def test_the_owners_tap_on_a_release_card_records_the_release_and_authorizes_its
 @pytest.mark.parametrize(
     "card",
     [
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "나중에"), id="later-answer"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스는 미뤄"), id="defer-answer-naming-release"),
-        pytest.param(_card("이 초안 올릴까?", "올려"), id="card-without-release-word"),
-        pytest.param(_card("메일 정리할까?", "릴리스 해"), id="question-without-release-word"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해", by="글"), id="typed-not-tapped"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해", author="1" * 18, bot=False),
+        pytest.param(_ask("v1.4 낼까?", "다음 주에", picked="2"), id="later-pick"),
+        pytest.param(_ask("v1.4 낼까?", "응", picked="3"), id="no-pick-whatever-its-words"),
+        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해"), id="unmarked-card-even-naming-the-release"),
+        pytest.param(_card("v1.4 릴리스 언제 낼까?", Q849), id="unmarked-q849-card-is-not-retroactive"),
+        pytest.param(_ask("v1.4 릴리스 낼까?", "응", marker=False), id="meanings-on-a-card-without-the-marker"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", by="글"), id="typed-not-tapped"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", user="1" * 18), id="tapped-by-someone-else"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", meanings=None), id="no-meanings-line"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", picked=None), id="no-picked-line"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"author": _GATE_BOT}), id="card-of-an-unlisted-bot"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"author": "1" * 18, "bot": False}),
                      id="another-persons-card-shaped-message"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해", webhook=True), id="webhook-card"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해", folded=False), id="card-not-answered"),
-        pytest.param(_card("사이토플라즘 릴리스 낼까?", "릴리스 해", seconds_ago=25 * 3600), id="card-older-than-a-day"),
-        pytest.param(_card("메일 정리할까?", "바로 내", by="글"), id="typed-answer-on-a-card-without-release-word"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", Q849, by="글"), id="typed-answer-without-release-word"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", Q849, author="1" * 18, bot=False),
-                     id="pick-shaped-message-from-someone-else"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "나중에 내"), id="deferring-pick"),
-        pytest.param(_gate_card("v1.4 릴리스 언제 낼까?", Q849), id="gate-fold-from-an-unlisted-bot"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "아니요"), id="no-pick"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "괜찮아"), id="no-thanks-pick"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "내지 마"), id="do-not-release-pick"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "패스"), id="pass-pick"),
-        pytest.param(_card("v1.4 릴리스 언제 낼까?", "음… 글쎄"), id="pick-that-says-neither"),
-        pytest.param(_card("릴리스 노트 문구 이렇게 바꿀까?", "좋아"), id="question-only-mentions-a-release"),
-        pytest.param(_gate_card("릴리스 노트 문구 이렇게 바꿀까?", "좋아"), id="gate-card-only-mentioning-a-release"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"webhook": True}), id="webhook-card"),
+        pytest.param(_ask("v1.4 낼까?", "릴리스 해", card={"seconds_ago": 25 * 3600}), id="card-older-than-a-day"),
+        pytest.param(_card("v1.4 낼까?", "릴리스 해", folded=False), id="card-not-answered"),
+        pytest.param(_gate_card("[release-ask] v1.4 낼까?", "릴리스 해", author=_CARD_BOT), id="gate-fold-has-no-meanings"),
+        pytest.param(_ask("v1.4 낼까?", "응**\n→ **2. 아니"), id="two-answer-lines"),
     ],
 )
 def test_a_card_that_is_not_the_owners_release_tap_records_nothing(
@@ -280,69 +294,52 @@ def test_a_card_that_is_not_the_owners_release_tap_records_nothing(
     assert _authorize() == 2
 
 
-def test_the_owners_pick_on_a_card_asking_for_the_release_need_not_repeat_the_word(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Owner 2026-12-09 "카드 답도 받게 해야지": Q849 asked about the release on a ZzangDori-bot card; the picked option has no
-    # release word.
-    discord = FakeDiscord(_card("v1.4 릴리스 언제 낼까?", Q849))
-    gate_dir = _gate(tmp_path, monkeypatch, discord)
-
-    assert _command(_plan(tmp_path, discord.message)) == 0
-
-    record = _record(gate_dir)
-    assert (record["approval_basis"], record["owner_command_kind"]) == ("owner-command", "card")
-    assert record["owner_command_card_bot_id"] == _CARD_BOT
-    # The conditional go is accepted as the owner ordered; the caller checks the condition, the record keeps the words.
-    assert (record["owner_command_card_answer"], record["owner_command_card_source"]) == (Q849, "zzangdori-card")
-    assert _decision() == 0
+@pytest.mark.parametrize(("fold", "pick"), [
+    (dict(), (1, "go")), (dict(meanings="1=later 2=go", picked="2"), (2, "go")), (dict(meanings="1=no"), (1, "no")),
+    (dict(meanings="1=go 3=no"), None), (dict(meanings="2=go 1=no"), None), (dict(meanings="0=go"), None),
+    (dict(meanings="1=go 2=maybe"), None), (dict(meanings="1=go  2=no"), None), (dict(meanings="1=go 2=no "), None),
+    (dict(meanings="1=GO"), None), (dict(picked="4"), None), (dict(picked="0"), None), (dict(picked="1 "), None),
+    (dict(extra="-# [release-ask] meanings: 1=go"), None), (dict(extra="-# [release-ask] picked: 1 by 1"), None),
+    (dict(extra="see [release-ask] notes"), None), (dict(by="typed"), None), (dict(marker=False), None),
+], ids=["go", "go-second", "no", "gap", "out-of-order", "zero", "unknown-meaning", "double-space", "trailing-space",
+        "upper-case", "picked-past-the-end", "picked-zero", "picked-trailing-space", "two-meanings-lines",
+        "two-picked-lines", "another-marked-line", "typed", "no-marker"])
+def test_release_pick_reads_only_the_exact_fold(fold: dict, pick: tuple[int, str] | None) -> None:
+    found = release_command.release_pick(_fold("v1.4 낼까?", "응", **fold))
+    assert (None if found is None else (found.number, found.meaning)) == pick
 
 
-def test_the_owners_pick_on_a_listed_gate_bot_card_records_the_release(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    discord = FakeDiscord(_gate_card("v1.4 릴리스 언제 낼까?", Q849))
-    gate_dir = _gate(tmp_path, monkeypatch, discord)
-    config = json.loads(skill_gate.INTEROP_CONFIG.read_text(encoding="utf-8"))
-    _ = skill_gate.INTEROP_CONFIG.write_text(json.dumps({**config, "card_bot_ids": [_GATE_BOT]}), encoding="utf-8")
-
-    assert _command(_plan(tmp_path, discord.message)) == 0
-
-    record = _record(gate_dir)
-    assert (record["owner_command_kind"], record["owner_command_card_bot_id"]) == ("card", _GATE_BOT)
-    assert (record["owner_command_card_answer"], record["owner_command_card_source"]) == (f"1. {Q849}", "gate-fold")
-    assert _decision() == 0
-    assert _authorize() == 0
+def test_the_marker_must_follow_the_question_id() -> None:
+    assert release_command.release_pick(_fold("v1.4 [release-ask] 낼까?", "응", marker=False)) is None
 
 
-@pytest.mark.parametrize("answer", ["릴리스 해", "응", "좋아요", "바로 내", "내줘", "1. 진행", "ok", Q849, "go"])
-def test_plain_go_picks_are_affirmative(answer: str) -> None:
-    assert release_command.affirmative(answer)
+def test_a_gate_fold_answer_is_one_line() -> None:
+    from automation.owner_origin import card_answer
+
+    assert card_answer("✅ **Q37** v1.4 릴리스 낼까?\n→ **1. 응**", gate_fold=True) == ("v1.4 릴리스 낼까?", "1. 응")
+    assert card_answer("✅ **Q37** v1.4 릴리스 낼까?\n→ **1. 응\n→ **2. 아니**", gate_fold=True) is None
 
 
-@pytest.mark.parametrize("answer", ["아니", "아니요", "아뇨", "괜찮아", "패스", "스킵", "내지 마", "안 내", "기다려", "멈춰",
-                                    "중단", "no", "나중에", "릴리스는 미뤄", "그래도 하지 마", "음… 글쎄", "노트만 고쳐"])
-def test_no_later_or_unclear_picks_are_not(answer: str) -> None:
-    assert not release_command.affirmative(answer)
+@pytest.mark.parametrize("config", [None, '{"card_bot_ids": "1561048071851213013"}', '{"card_bot_ids": ["15610x"]}',
+                                    '{"card_bot_ids": [1561048071851213013]}', "[1, 2]", "not json"],
+                         ids=["missing-file", "not-a-list", "non-digit-id", "number-not-string", "top-level-list", "garbage"])
+def test_a_missing_or_malformed_card_bot_list_is_empty(tmp_path: Path, config: str | None) -> None:
+    from automation.owner_origin import bot_ids
 
-
-@pytest.mark.parametrize(("question", "asks"), [
-    ("v1.4 릴리스 언제 낼까?", True), ("사이토플라즘 릴리스 낼까? 들어갈 것: #237", True), ("지금 배포할까?", True),
-    ("릴리스 노트 문구 이렇게 바꿀까?", False), ("다음 릴리스에 넣을까?", False), ("릴리스 낼 거야", False),
-])
-def test_a_card_question_must_ask_for_the_release(question: str, asks: bool) -> None:
-    assert release_command.asks_release(question) is asks
+    path = tmp_path / "config.json"
+    if config is not None:
+        _ = path.write_text(config, encoding="utf-8")
+    assert bot_ids(path, "card_bot_ids") == frozenset()
 
 
 def test_a_release_card_edited_after_the_record_is_not_an_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    discord = FakeDiscord(_card("사이토플라즘 릴리스 낼까?", "릴리스 해"))
+    discord = FakeDiscord(_ask("사이토플라즘 v1.4 낼까?", "응"))
     _ = _gate(tmp_path, monkeypatch, discord)
     assert _command(_plan(tmp_path, discord.message)) == 0
 
-    discord.message = {**discord.message, "components": [{"type": 17, "components": [
-        {"type": 10, "content": "✅ **Q37** 사이토플라즘 릴리스 낼까? v9도\n→ **릴리스 해**\n-# 버튼 · 11. 12. 15:04"}]}]}
+    discord.message = _ask("사이토플라즘 v1.4 낼까? v9도", "응") | {"id": discord.message["id"]}
 
     assert _authorize() == 1
     assert _decision() == 7

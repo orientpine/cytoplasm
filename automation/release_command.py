@@ -7,15 +7,16 @@ the record is written (the owner's own non-bot message in the release server, at
 hours old, naming a release or a deploy, never used for another HEAD) and again, without
 the age limit, every time a deploy step asks the record to authorize a surface.
 
-Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." His tap on a Dori question card (dori ask) counts
-too: the link names the card, a bot's own non-webhook components-v2 post folded into a button answer, posted in the
-release server at most 24 hours ago, whose question asks for a release (``RELEASE_ASK``, not a mere mention) and whose
-picked option is plainly a go (``affirmative``: it names the release or says go, and says no "later" or "no"; owner
-2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"). A conditional go (Q849 "…확인되면 바로 내") is taken as a go: the caller checks the
-condition before it runs the release, and the record keeps the answer text and where the card came from. Discord does
-not show who tapped, so this trusts the card as far as Discord shows it: the Dori listener folds only the owner's
-taps, and a card its own bot rewrote by hand would read the same. The record keeps the card text's sha256 and the
-bot's id, and every later check refuses a card edited since.
+Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." His tap on a Dori question card (dori ask) counts too, but
+since the 2026-12-09 lead decision (after two #293 reviews showed word checks on a card's question and option could not
+tell a release ask from a release mention, or "go" from "no"/"tomorrow") only a release-ask card does: the lead asks
+with the ``[release-ask]`` marker and a stored meaning (go/later/no) per option, and the fork's fold keeps the meanings
+line and writes the picked option's number and the tapper's user id into the card (``release_pick``). The link must name such a card from a
+bot in ``card_bot_ids``, folded by a button press of the owner, posted in the release server at most 24 hours ago, with
+meaning ``go``; nothing else on a card authorizes. Discord does not show who tapped, so this trusts the card as far as
+Discord shows it: the Dori listener folds only the owner's taps, and a card its own bot rewrote by hand would read the
+same. The record keeps the card text's sha256, the bot's id, the picked option and its meaning, and every later check
+refuses a card edited since.
 
 Nothing else about the release changes: the record still binds version, HEAD and every
 surface digest in its action hash, the tag is still signed on the workstation, and the
@@ -32,7 +33,6 @@ import re
 import sys
 import tempfile
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -47,30 +47,54 @@ BASIS: Final = "owner-command"
 #: Words that name a release. Short verbs such as "내" are deliberately absent: they turn up
 #: in unrelated owner messages, and a stray match here would cut and deploy a release.
 KEYWORD: Final = re.compile(r"릴리스|릴리즈|release|배포|deploy", re.IGNORECASE)
-#: A card's options are the asking Dori's words, so an answer naming a release can still put it off ("릴리스는 미뤄").
-DEFER: Final = re.compile(
-    r"나중|다음에|미뤄|미루|보류|취소|그만|말고|말아|하지\s*마|안\s*해|않|없이|later|cancel|hold|wait|don'?t|\bnot?\b",
-    re.IGNORECASE,
-)
-#: Plain "no" options DEFER does not name (review of #293: 「아니요」 「괜찮아」 「내지 마」 must never release).
-NEGATIVE: Final = re.compile(
-    r"아니|괜찮|패스|스킵|내지\s*마|안\s*내|기다려|멈춰|중단|\bno\b|nope|skip|pass|stop",
-    re.IGNORECASE,
-)
-#: A picked option without a release word must say go in so many words (whole Hangul or Latin words only).
-GO: Final = re.compile(
-    r"(?<![가-힣A-Za-z])(?:해|내|응|어|좋아|그래|바로|진행|ㅇㅇ|ㅇㅋ|오케이|ok|okay|yes|go)"
-    r"(?:요|줘|줘요|주세요|자|라|해)?(?![가-힣A-Za-z])",
-    re.IGNORECASE,
-)
-#: A card question asks for the release: a release word followed by a release verb, in a question or request.
-#: "릴리스 노트 문구 이렇게 바꿀까?" only mentions one and authorizes nothing.
-RELEASE_ASK: Final = re.compile(
-    r"(?:릴리스|릴리즈|release|배포|deploy)\s*(?:을|를|는|도|만|부터)?\s*"
-    r"(?:(?:지금|바로|언제|오늘|이제|먼저|곧)\s*)*(?:낼|내|해|할|진행|올릴|시작|cut|ship|now|go)",
-    re.IGNORECASE,
-)
-_REQUEST: Final = re.compile(r"\?|까|래|자|줘|주세요|가요")
+#: A release-ask card (``dori ask --release-ask``, orientpine/omo-dori-mode-experimental#614; lead decision 2026-12-09 after
+#: two #293 reviews showed a card's words cannot tell a release ask from a mention, or "go" from "no"/"tomorrow"). No word
+#: of the question or the option is read. Once the owner taps an option the fork folds the card into one text:
+#:   "✅ **Q<n>** [release-ask] <question>\n-# [release-ask] meanings: 1=go 2=later 3=no\n"
+#:   "-# [release-ask] picked: <option number> by <tapper's user id>\n→ **<option>**\n-# <button word> · <when>"
+#: (the head may read "[<answered word>]" instead of ✅). The meanings and picked lines sit in the question part, which
+#: the egress gate leaves alone (it reads the last two lines as the answer). ``release_pick`` reads exactly that.
+RELEASE_ASK_MARKER: Final = "[release-ask]"
+_RELEASE_HEAD: Final = re.compile(r"(?:✅|\[[^\]\n]+\]) \*\*Q[1-9][0-9]*\*\* \[release-ask\] ")
+_MEANINGS: Final = re.compile(r"-# \[release-ask\] meanings: ([1-9][0-9]*=(?:go|later|no))((?: [1-9][0-9]*=(?:go|later|no))*)")
+_PICKED: Final = re.compile(r"-# \[release-ask\] picked: ([1-9][0-9]*) by ([1-9][0-9]{0,19})")
+
+
+@dataclass(frozen=True, slots=True)
+class ReleasePick:
+    answer: str
+    number: int
+    meaning: str
+    user: str
+
+
+def release_pick(card: str) -> ReleasePick | None:
+    """The owner's tapped option of a folded release-ask card, or None for any other or malformed card.
+
+    Strict: the marker right after the question id, exactly one meanings line numbering its options 1..n in order with
+    go/later/no each, exactly one picked line with a number in 1..n, no other ``[release-ask]`` line, and a button
+    by-line (a typed answer carries no meaning).
+    """
+    from automation.owner_origin import CARD_ANSWER, CARD_ANSWER_WORDS
+
+    folded = CARD_ANSWER.fullmatch(card) if _RELEASE_HEAD.match(card) else None
+    if folded is None or folded["by"].casefold() not in CARD_ANSWER_WORDS or "\n" in folded["answer"]:
+        return None
+    marked = [line for line in folded["question"].split("\n") if RELEASE_ASK_MARKER in line]
+    meanings = [m for m in map(_MEANINGS.fullmatch, marked) if m]
+    picked = [p for p in map(_PICKED.fullmatch, marked) if p]
+    # The title line carries the marker too; every other marked line must be one meanings and one picked line.
+    if len(meanings) != 1 or len(picked) != 1 or len(marked) != 3:
+        return None
+    pairs = [item.split("=") for item in (meanings[0][1] + meanings[0][2]).split(" ")]
+    if [int(number) for number, _ in pairs] != list(range(1, len(pairs) + 1)):
+        return None
+    number = int(picked[0][1])
+    if number > len(pairs):
+        return None
+    return ReleasePick(folded["answer"], number, pairs[number - 1][1], picked[0][2])
+
+
 _LINK: Final = re.compile(
     r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/([0-9]{1,20})/([0-9]{1,20})/([0-9]{1,20})/?\Z"
 )
@@ -91,19 +115,6 @@ class Link:
     guild_id: str
     channel_id: str
     message_id: str
-
-
-def asks_release(question: str) -> bool:
-    """Whether a card question asks for a release, not merely mentions one."""
-    return RELEASE_ASK.search(question) is not None and _REQUEST.search(question) is not None
-
-
-def affirmative(answer: str) -> bool:
-    """Whether a picked card option is plainly a go: it names the release or says go, and never "later" or "no"."""
-    text = re.sub(r"^[1-9][0-9]*\.\s*", "", unicodedata.normalize("NFKC", answer).strip())
-    if DEFER.search(text) or NEGATIVE.search(text):
-        return False
-    return KEYWORD.search(text) is not None or GO.search(text) is not None
 
 
 def parse_link(url: str) -> Link:
@@ -156,11 +167,10 @@ def verify(
     (the inbox row the caller looked up); the record then keeps the audio and transcript
     digests so the words that authorized the release can be traced to that recording.
 
-    A card counts when its question asks for the release and the owner's tap picked one of the card's own options
-    (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"; Q849's picked option "…바로 내" has no release
-    word). ``card_bots`` (the ZzangDori and dori-gate bots) may also carry the dori-gate's fold.
+    A card counts only as a folded release-ask card (``release_pick``) from a bot in ``card_bots``, tapped by the owner,
+    whose picked option means ``go``; its question and option words are not read.
     """
-    from automation.owner_origin import OriginRefused, card_answer, card_text, verify_owner_origin
+    from automation.owner_origin import OriginRefused, card_text, verify_owner_origin
 
     link = parse_link(url)
     if link.guild_id != guild_id:
@@ -175,7 +185,7 @@ def verify(
     try:
         origin = verify_owner_origin(
             link.channel_id, link.message_id, owner_id, token, now=now, fetch=cached,
-            card_answers=True, any_card_bot=True, card_bots=card_bots,
+            card_answers=True, card_bots=card_bots,
         )
     except OriginRefused as error:
         raise CommandRefused(str(error)) from None
@@ -193,22 +203,23 @@ def verify(
     author = message.get("author")
     card = card_text(message) if isinstance(author, dict) and author.get("bot") is True else None
     if card is not None:
-        picked = card_answer(card, gate_fold=str(author["id"]) in card_bots)
-        if picked is None:  # verify_owner_origin took it as a folded card, so this does not happen
-            raise CommandRefused("owner card answer could not be read")
-        words, answer, gate_fold = picked
-        if not asks_release(words):
-            raise CommandRefused("owner card does not ask for a release or a deploy")
-        if not affirmative(answer):
-            raise CommandRefused("owner card answer does not ask for a release or a deploy")
+        picked = release_pick(card)
+        if picked is None:
+            raise CommandRefused("owner card is not a folded release-ask card with its option meanings")
+        if picked.user != owner_id:
+            raise CommandRefused("owner card answer is not the owner's own button press")
+        if picked.meaning != "go":
+            raise CommandRefused(f"owner picked a release-ask option meaning {picked.meaning}, not go")
         fields |= {
             "owner_command_kind": "card",
             "owner_command_card_sha256": _sha256(card.encode()),
             "owner_command_card_bot_id": str(author["id"]),
-            "owner_command_card_answer": answer,
-            "owner_command_card_source": "gate-fold" if gate_fold else "zzangdori-card",
+            "owner_command_card_answer": picked.answer,
+            "owner_command_card_option": str(picked.number),
+            "owner_command_card_meaning": picked.meaning,
         }
-    elif content:
+        return fields
+    if content:
         words = content
         fields |= {"owner_command_kind": "text", "owner_command_text_sha256": _sha256(content.encode())}
     else:
