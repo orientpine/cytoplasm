@@ -29,9 +29,8 @@ ORIGIN_MAX_AGE_S = 24 * 3600
 # "카드 버튼 답을 노드가 근거로 받게 바꿔.", Q523 2026-11-07 for the egress gate): the same rule as the fork's dori-gate
 # (orientpine/omo-dori-mode-experimental#370). The fork folds a tapped card into one text,
 # "✅ **Q<n>** <question>\n→ **<answer>**\n-# <by> · <when>", <by> being its words.byButton.
-# A question id is the fork's Q<n> or the egress gate's own QG<n> (/_gate/ask, ASK_QID in the fork's gate.py).
-QUESTION_ID = r"QG?[1-9][0-9]*"
-CARD_ANSWER = re.compile(rf"(?:✅|\[[^\]\n]+\]) \*\*{QUESTION_ID}\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>(?s:.+?))\*\*\n"
+# Only Q<n>: the egress gate's QG<n> is what keeps a /_gate/ask card from ever matching these looser groups.
+CARD_ANSWER = re.compile(r"(?:✅|\[[^\]\n]+\]) \*\*Q[1-9][0-9]*\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>(?s:.+?))\*\*\n"
                          r"-# (?P<by>[^\n·]+?) · [^\n]+")
 CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # The dori-gate's own question card (/_gate/ask) folds without a by-line, "✅ **QG<n>** <question>\n→ **<i>. <answer>**",
@@ -42,8 +41,10 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # interop config's ``card_bot_ids`` (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"). It carries no
 # option meaning, so it never authorizes a release by itself (a release card needs the gate's signed receipt,
 # ``release_command.gate_receipt``), only the node gate's jobs.
+# Its question id is the gate's own QG<n> (/_gate/ask, ASK_QID in the fork's gate.py) or, from older asks, Q<n>.
+GATE_QUESTION_ID = r"QG?[1-9][0-9]*"
 GATE_CARD_ANSWER = re.compile(
-    rf"✅ \*\*{QUESTION_ID}\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
+    rf"✅ \*\*{GATE_QUESTION_ID}\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
 # A Discord message link in a lead Dori's post: the owner's request it acts on (one hop, never a chain).
 MESSAGE_LINK = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|[0-9]{17,20})/"
                           r"(?P<channel>[0-9]{17,20})/(?P<message>[0-9]{17,20})(?![0-9A-Za-z])")
