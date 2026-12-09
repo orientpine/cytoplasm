@@ -30,6 +30,8 @@ COMMIT_FORMAT: Final = "%x00%H%x1f%s"
 _MULTI_SECTION: Final = "여러 번들"
 _OTHER_SECTION: Final = "공통·기타"
 _EMPTY_LINE: Final = "- 커밋 없음"
+#: 콜론 뒤가 저장소 안의 이름인 번들 — 나머지 `<스위치>:<값>` 은 값이 채널 id·노드 이름일 수 있다.
+_NAMED_BUNDLES: Final = ("skill", "home")
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,13 +127,24 @@ def detail_body(plan: ReleasePlan) -> str:
     )
 
 
+def public_bundle_names(surfaces: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+    """공개 노트에 싣는 번들 이름 — 스위치는 값을 떼고 이름만, 같은 스위치는 한 번."""
+    names: list[str] = []
+    for surface, _digest in surfaces:
+        prefix, colon, _value = surface.partition(":")
+        name = surface if not colon or prefix in _NAMED_BUNDLES else prefix
+        if name not in names:
+            names.append(name)
+    return tuple(names)
+
+
 def save_detail(
     directory: Path, head: str, surfaces: tuple[tuple[str, str], ...], body: str,
 ) -> Path:
     """Keep the full approval detail beside the host's draft before any card is posted."""
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / f"{head}.details.md"
-    bundles = "\n".join(f"- `{name}`" for name, _digest in surfaces) or "- 변경 없음"
+    bundles = "\n".join(f"- `{name}`" for name in public_bundle_names(surfaces)) or "- 변경 없음"
     content = f"## 변경 상세\n### 배포 묶음 전체\n{bundles}\n{body}\n"
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
         temporary = Path(handle.name)

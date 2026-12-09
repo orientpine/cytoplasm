@@ -113,6 +113,15 @@ release_note_draft_check() { # release_note_draft_check <file> — 제목 줄과
     || { release_tag_log "RELEASE-NOTE-FAIL: the first line of $file must be '# <한 줄 요약>'"; return 1; }
   tail -n +2 -- "$file" | grep -q '[^[:space:]]' \
     || { release_tag_log "RELEASE-NOTE-FAIL: $file has a title but no body"; return 1; }
+  release_note_id_free "$file"
+}
+
+release_note_id_free() { # release_note_id_free <file> — 공개 노트에 디스코드 id 꼴(17~20자리 숫자)이 없다
+  # 숫자 자체는 로그에 옮기지 않는다 — 줄 번호만 알린다.
+  local lines
+  lines="$(grep -n -E '(^|[^0-9])[0-9]{17,20}([^0-9]|$)' -- "$1" | cut -d: -f1 | paste -sd, -)"
+  [[ -z "$lines" ]] \
+    || { release_tag_log "RELEASE-NOTE-DISCORD-ID: $1 line(s) $lines carry a 17-20 digit number — public notes name switches only"; return 1; }
 }
 
 release_note_repo() { # release_note_repo <repo_root> — owner/name of the GitHub origin
@@ -189,6 +198,10 @@ ensure_release_note() { # ensure_release_note <repo_root> <tag> <sha> [draft]
   if ! release_note_compose "$root" "$tag" "$sha" "$draft" "$pub" > "$dir/body.md"; then
     rm -rf -- "$dir"
     release_tag_log "RELEASE-NOTE-FAIL: could not compose the note for $tag"
+    return 1
+  fi
+  if ! release_note_id_free "$dir/body.md"; then
+    rm -rf -- "$dir"
     return 1
   fi
   title="$(head -n 1 -- "$draft" | sed -E 's/^#[[:space:]]+//')"
