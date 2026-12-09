@@ -6,6 +6,8 @@ import select
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from automation.node_config import default_node_config
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -102,6 +104,23 @@ def test_root_lock_rejects_a_symlink(tmp_path: Path) -> None:
     assert result.returncode == 4
     assert "unsafe release lock" in result.stderr
     assert marker.read_text(encoding="utf-8") == "fixture\n"
+
+
+@pytest.mark.parametrize("symlink", [False, True], ids=["missing", "symlink"])
+def test_ops_requires_the_provisioned_lock(tmp_path: Path, symlink: bool) -> None:
+    lock = tmp_path / "release-converge.lock"
+    if symlink:
+        regular_file = tmp_path / "regular"
+        regular_file.touch(mode=0o640)
+        lock.symlink_to(regular_file)
+
+    result = subprocess.run(
+        _lock_command(_OPS_SIDE, tmp_path), capture_output=True, text=True, check=False, timeout=5,
+    )
+    assert result.returncode == 4
+    assert "missing or unsafe release lock" in result.stderr
+    assert lock.is_symlink() is symlink
+    assert lock.exists() is symlink
 
 
 def test_read_only_lock_serializes_both_convergers(tmp_path: Path) -> None:

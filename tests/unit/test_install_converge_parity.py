@@ -22,8 +22,12 @@ from __future__ import annotations
 import base64
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Final
 
+import pytest
+
+from automation.install import libexec_assets
 from automation.install.assets import build_inputs
 from automation.install.plan import _directories as _installer_directories
 from automation.node_config import default_node_config
@@ -75,6 +79,17 @@ def test_both_install_paths_place_the_same_converge_helper_set() -> None:
         f"missing from installer: {sorted(provisioner - installer)}; "
         f"extra in installer: {sorted(installer - provisioner)}"
     )
+
+
+def test_shared_lock_spec_uses_ops_primary_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = default_node_config()
+    users = libexec_assets.pwd
+    monkeypatch.setattr(users, "getpwnam", lambda name: SimpleNamespace(pw_gid=4321))
+    monkeypatch.setattr(libexec_assets.grp, "getgrgid", lambda gid: SimpleNamespace(gr_name="deploy-primary"))
+    path = Path("/var/lib/autophagy-release/release-converge.lock")
+    lock = next(spec for spec in libexec_assets.libexec_files(_REPO, config) if spec.path == path)
+
+    assert (lock.mode, lock.owner, lock.group, lock.create_only) == (0o640, "root", "deploy-primary", True)
 
 
 def test_the_verifier_the_converger_requires_is_installed_with_its_package() -> None:

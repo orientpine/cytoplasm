@@ -64,7 +64,6 @@ python3 "$REPO_ROOT/automation/node_asset_renderer.py" "$HELPER_SRC" "$RENDER_DI
 
 install -d -m 0755 -o root -g root \
   "$(dirname "$HELPER_PATH")" "$HELPER_LIBDIR" "$HELPER_LIBDIR/automation"
-install -m 0755 -o root -g root "$RENDER_DIR/helper" "$HELPER_PATH"
 install -m 0755 -o root -g root "$SNAPSHOT_SRC" "$HELPER_LIBDIR/origin_snapshot.sh"
 install -m 0755 -o root -g root "$STORE_SRC" "$HELPER_LIBDIR/release_store.py"
 install -m 0644 -o root -g root "$PROVENANCE_SRC" "$HELPER_LIBDIR/release_provenance.py"
@@ -118,5 +117,7 @@ fi
   || die "unsafe release lock $LOCK"
 [[ "$(stat -c %G -- "$LOCK")" == "$lock_group" ]] \
   || die "unexpected release lock group on $LOCK: expected $lock_group"
+
+install -m 0755 -o root -g root "$RENDER_DIR/helper" "$HELPER_PATH"
 
 log "READY helper=$HELPER_PATH libdir=$HELPER_LIBDIR locks=$LOCK_DIR"

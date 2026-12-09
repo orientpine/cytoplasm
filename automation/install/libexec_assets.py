@@ -12,6 +12,8 @@ privileged converger executes ONLY these copies, never the mutable runtime tree.
 """
 from __future__ import annotations
 
+import grp
+import pwd
 from pathlib import Path
 from typing import Final
 
@@ -51,6 +53,15 @@ CONVERGE_HELPERS: Final = (
 )
 
 
+def _ops_primary_group(ops: str) -> str:
+    try:
+        account = pwd.getpwnam(ops)
+    except KeyError:
+        # The installer creates new accounts with a same-named primary group.
+        return ops
+    return grp.getgrgid(account.pw_gid).gr_name
+
+
 def libexec_files(repo_root: Path, config: NodeConfig) -> tuple[FileSpec, ...]:
     """Every root-owned libexec program, including the converger's package copies."""
     root = "root"
@@ -77,7 +88,7 @@ def libexec_files(repo_root: Path, config: NodeConfig) -> tuple[FileSpec, ...]:
     )
     # Never replace an existing inode: a running converger may hold its lock.
     placed.append(FileSpec(
-        RELEASE_LOCK_DIR / "release-converge.lock", "", 0o640, root, config.ops_account,
+        RELEASE_LOCK_DIR / "release-converge.lock", "", 0o640, root, _ops_primary_group(config.ops_account),
         create_only=True,
     ))
     return tuple(placed)

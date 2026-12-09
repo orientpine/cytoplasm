@@ -107,7 +107,7 @@ class SystemMutator:
     def _account(self, action: EnsureAccount) -> None:
         result = subprocess.run(("id", "-u", action.name), check=False, capture_output=True)
         if result.returncode != 0:
-            _ = self.run(("useradd", "-m", "-d", str(action.home), "-s", "/bin/bash", action.name))
+            _ = self.run(("useradd", "-U", "-m", "-d", str(action.home), "-s", "/bin/bash", action.name))
         action.home.mkdir(parents=True, exist_ok=True)
         os.chmod(action.home, 0o700)
         shutil.chown(action.home, user=action.name, group=action.name)

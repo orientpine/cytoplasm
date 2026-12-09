@@ -630,6 +630,31 @@ def test_helper_drift_can_be_waived_for_a_deliberate_release(tmp_path: Path) -> 
     assert "refs/tags/v1.0.0^{}" in _origin_tags(work)
 
 
+def test_unknown_lock_readiness_only_blocks_the_transition_release(tmp_path: Path) -> None:
+    _origin, work = _origin_with_commits(tmp_path)
+    helper = work / "automation" / "converge_origin_main.sh"
+    helper.parent.mkdir(exist_ok=True)
+    helper.write_text("readonly LOCK_DIR=/var/lib/autophagy-release\n", encoding="utf-8")
+    _git(work, "add", str(helper))
+    _git(work, "commit", "-m", "use the shared lock")
+    _git(work, "push", "origin", "main")
+
+    blocked = _run(tmp_path, work, decisions="0", helper_probe="unreachable")
+    assert blocked.returncode == 4
+    assert "첫 잠금 전환 릴리스" in blocked.stderr
+    assert "refs/tags/v" not in _origin_tags(work)
+
+    first = _run(tmp_path, work, decisions="0")
+    assert first.returncode == 0, first.stderr
+    _git(work, "commit", "--allow-empty", "-m", "next release")
+    _git(work, "push", "origin", "main")
+
+    later = _run(tmp_path, work, decisions="0", helper_probe="unreachable")
+    assert later.returncode == 0, later.stderr
+    assert "HELPER-DRIFT-UNKNOWN" in later.stderr
+    assert "refs/tags/v1.0.1^{}" in _origin_tags(work)
+
+
 # ── 릴리스 = 태그 + Release 노트 (2026-10-09) ──────────────────────────────────────
 
 
