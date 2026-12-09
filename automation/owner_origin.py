@@ -38,7 +38,7 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # interaction's member is the configured owner, on its own ask card in an allowed channel, never twice; anyone else
 # gets an ephemeral refusal. Nothing in this repo can re-check that, so the fold is read only from a bot listed in the
 # interop config's ``card_bot_ids`` (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"). It carries no
-# option meaning, so it never authorizes a release (``release_command.RELEASE_ASK_FOLD``), only the node gate's jobs.
+# option meaning, so it never authorizes a release (``release_command.release_pick``), only the node gate's jobs.
 GATE_CARD_ANSWER = re.compile(
     r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
 COMPONENTS_V2 = 1 << 15
