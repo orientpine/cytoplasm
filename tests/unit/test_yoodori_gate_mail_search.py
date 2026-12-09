@@ -53,7 +53,7 @@ def test_several_words_and_a_trailing_limit() -> None:
     ["mail-search"],
     ["mail-search", "--limit", "5"],
     ["mail-search", WORD, "--limit", "0"],
-    ["mail-search", WORD, "--limit", "51"],
+    ["mail-search", WORD, "--limit", "501"],
     ["mail-search", WORD, "--limit", "x"],
     ["mail-search", WORD, "--limit"],
     ["mail-search", "--limit", "5", WORD],

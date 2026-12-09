@@ -52,6 +52,8 @@ def test_reply_gmail_misuse_is_refused(args: list[str]) -> None:
         gate.build(["mail-compose", *args, *ORIGIN])
 
 
-def test_reply_gmail_needs_the_owner_message() -> None:
+def test_reply_gmail_card_needs_no_origin_but_never_half_of_one() -> None:
+    # The card itself is the owner's approval of an outbound mail; the origin only threads the notice.
+    gate.build(["mail-compose", "--reply-gmail", MESSAGE, "--body", "b"])
     with pytest.raises(gate.Refused):
-        gate.build(["mail-compose", "--reply-gmail", MESSAGE, "--body", "b"])
+        gate.build(["mail-compose", "--reply-gmail", MESSAGE, "--body", "b", *ORIGIN[:2]])

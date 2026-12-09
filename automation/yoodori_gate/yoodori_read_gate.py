@@ -73,8 +73,13 @@ _REPEATABLE = {"mail-compose": frozenset({"--to", "--cc", "--bcc", "--share-with
                "drive-save": frozenset({"--file", "--title"})}
 _DRIVE_FOLDER_ID = re.compile(r"[A-Za-z0-9_-]{10,128}")
 _KIND = re.compile(r"[a-z][a-z0-9-]{0,31}")
-#: Saved attachments one ``mail-attachment <uid> --all`` stages at most (the drive-save card cap).
-MAX_ALL_ATTACHMENTS = 20
+#: Saved attachments one ``mail-attachment <uid> --all`` stages at most (owner "불필요한 제약 걸지마"
+#: 2026-12-09; more than one drive-save --file card takes go on a --manifest card).
+MAX_ALL_ATTACHMENTS = 200
+#: Most rows a list or search read returns (mail-list, mail-search, gmail-list, plaud-written).
+LIST_MAX = 500
+#: Most days a calendar read looks ahead.
+CALENDAR_MAX_DAYS = 366
 _FLAGS = {
     "mail-compose": {"--to": "email", "--cc": "email", "--bcc": "email",
                      "--subject": "short", "--body": "body", "--in-reply-to": "id",
@@ -128,11 +133,17 @@ TOOLS: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {
 JOB_COMMANDS = ("doc", "patent", "stt", "meeting", "mail-sync", "mail-attachment-text", "glossary-add")
 # Owner Q359 (2026-10-22 11:19 KST): YooDori keeps the transcript correction ledger (the term glossary).
 GLOSSARY_KINDS = ("lifelog", "meeting")
-# Read jobs still start only from the owner's own recent message, but never touch the write ledger.
-ORIGIN_READ_JOBS = frozenset({"mail-sync", "mail-attachment-text"})
+# Read jobs need no origin (owner "불필요한 제약 걸지마" 2026-12-09); one given is kept as a label, unchecked.
+READ_JOBS = frozenset({"mail-sync", "mail-attachment-text"})
+# Owner Q850 pick 2 (2026-12-09 owner card, retires writes-owner-command-only): a write inside the
+# owner's own accounts needs no owner message either. Without one it runs on this fixed basis, like the Q241 memory
+# copy, and its ledger row says who (짱돌), what (the label) and when, never content. An origin that is given is
+# still checked, so a recorded link is always the owner's own request. Outbound steps keep their ✅ card.
+NO_ORIGIN = ("zzangdori", "Q850-owner-account-write")
 #: Most days back a gate-run user-folder collection may reach (the mail skill's own cap).
-MAIL_SYNC_MAX_DAYS = 31
+MAIL_SYNC_MAX_DAYS = 180
 LONG = frozenset({"proposal", "stt", "meeting"})
+LONG_TIMEOUT = 12 * 3600
 JOB_WAIT = 100
 # Test replays, injected approvals and output-root overrides are never caller-controlled.
 DENIED_FLAGS = frozenset({
@@ -150,39 +161,40 @@ _POST_URL = re.compile(r"https://[A-Za-z0-9._~:/?#@!+,=%-]{1,290}")
 _ORDER_FLAGS = {"--dori": 20, "--post-url": 300, "--note": 300}
 # Dashboard todos (owner 2026-10-31 "처리되면 네가 대시보드에서 알아서 완료로 처리해줘"): completion only.
 _TODO_ID = re.compile(r"pb-[0-9a-f]{12}-[1-9][0-9]{0,3}")
-_TODO_NOTE_LIMIT = 200
+_TODO_NOTE_LIMIT = 2000
 # A card-approved dashboard todo as the owner's basis (owner 2026-11-03 06:09 KST Q2 "고친다: 카드 승인 할 일도 근거로
 # 받음 (따로 PR, 추천)"): only to read that todo's own source mail's attachments and save them to his Drive.
 # Outbound steps (mail, sharing) keep their ✅ card and never take a todo.
 TODO_ORIGIN_COMMANDS = ("mail-attachment", "mail-attachment-text", "drive-save")
 _NOTE_SHELL = re.compile(r"[;&|`$<>\\(){}*?!'\"]")
 
-USAGE = ("YooDori gate: calendar <days 1-31> [query...], mail-list <n 1-50>,\n"
+USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [query...], mail-list <n 1-{LIST_MAX}>,\n"
          "mail-get <uid> [--body], recall <question...>, status.\n"
-         "Institutional mail search: mail-search <words...> [--limit n 1-50, default 20] (every folder,\n"
+         f"Institutional mail search: mail-search <words...> [--limit n 1-{LIST_MAX}, default 20] (every folder,\n"
          "  subject/sender/saved body, all words must match, newest first; read-only).\n"
          "Institutional mail address by name: mail-resolve <name> (webmail autocomplete, read-only).\n"
-         "Gmail reads: gmail-list <n 1-50> [query...], gmail-list <n 1-50> --ids (ids only),\n"
+         f"Gmail reads: gmail-list <n 1-{LIST_MAX}> [query...], gmail-list <n 1-{LIST_MAX}> --ids (ids only),\n"
          "  gmail-get <hex id> [--body].\n"
          "Obsidian read: note-get <PARA path>.\n"
          "Daily memory copy: memory-copy (note body on SSH stdin; fixed note, no origin).\n"
          "Daily conversation summary: day-summary <YYYY-MM-DD> (body on stdin; overwrites that day's note).\n"
-         "Release reads: release-notes <vX.Y.Z>. Plaud notes written: plaud-written <n 1-50>.\n"
+         f"Release reads: release-notes <vX.Y.Z>. Plaud notes written: plaud-written <n 1-{LIST_MAX}>.\n"
          "Correction ledger read: glossary-list [--kind lifelog|meeting] (wrong,right rows; no kind = all).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Dashboard order: order-status <n> <" + "|".join(ORDER_STATUSES) + ">"
          " [--dori <name>] [--post-url <https link>] [--note <text>].\n"
-         "Dashboard todo done: todo-done <pb-<12 hex>-<n>> [--note <text, 1-200>] (completion only;\n"
+         f"Dashboard todo done: todo-done <pb-<12 hex>-<n>> [--note <text, 1-{_TODO_NOTE_LIMIT}>] (completion only;\n"
          "  already done = no change, prints ALREADY; recorded as 짱돌).\n"
          "Dashboard reads: todo-list [--open] [--json], order-list [--open] [--json] (read-only; no mail\n"
          "  sender, body or address, no order author login or device; long text is cut).\n"
          "Private upload: stage <name> [--name <display name>] (file bytes on SSH stdin, at most 256 MiB;\n"
          "  <name> is plain ASCII, --name is the Korean name a mail attachment shows, same extension).\n"
-         "Received attachment: mail-attachment <uid> <file name as mail-get shows it>|--all + origin\n"
-         "  (copies that file, or with --all every saved attachment (at most 20), of the owner's mail into\n"
-         "  staging; prints one STAGED line per file).\n"
-         "Card requests (origin channel/message ids required): " + ", ".join(CARD_COMMANDS) + "\n"
+         "Received attachment: mail-attachment <uid> <file name as mail-get shows it>|--all (no origin needed)\n"
+         f"  (copies that file, or with --all every saved attachment (at most {MAX_ALL_ATTACHMENTS}), of the owner's\n"
+         "  mail into staging; prints one STAGED line per file).\n"
+         "Card requests (origin channel/message ids optional; outbound mail and sharing keep the owner's ✅ card): "
+         + ", ".join(CARD_COMMANDS) + "\n"
          "  drive-save --file <staged> [--file <staged> ...] [--title <t> per file] [--kind <category>]\n"
          "  [--project <p> | --folder <Drive folder id, owner-only>]: one card, one approval for all files;\n"
          "  a received attachment keeps its own name.\n"
@@ -197,18 +209,20 @@ USAGE = ("YooDori gate: calendar <days 1-31> [query...], mail-list <n 1-50>,\n"
          "  the node's cardless drive-save switch is on, so an overwrite is always approved on its own).\n"
          "  calendar-request --card: post the event card even for the owner's own message\n"
          "  (without --card his own event is written at once when the node switch is on).\n"
-         "Owner-command jobs (origin = the owner's own message or his tap on a question card, checked on the node):\n"
+         "Owner-command jobs (origin optional, owner Q850: a write inside the owner's accounts runs without one and its\n"
+         "  ledger row says 짱돌; a given origin is checked on the node: the owner's own message, his tap on a\n"
+         "  question card of this node's, ZzangDori's or the dori-gate's bot, or a lead Dori post linking one such):\n"
          "  doc <" + "|".join(k for k in TOOLS if k not in {"patent", "stt", "meeting"}) + "> <sub> [args],\n"
          "  patent <create|checklist|draft|status|export> [args], stt <transcribe|ingest|polish> [args],\n"
          "  meeting <ingest|evidence> [args],\n"
-         "  mail-sync [--all-folders [--since-days 1-31]] (collect institutional mail now; waits for a\n"
+         f"  mail-sync [--all-folders [--since-days 1-{MAIL_SYNC_MAX_DAYS}]] (collect institutional mail now; waits for a\n"
          "  running collection; --all-folders adds the user folders, never trash, spam or drafts, of the\n"
          "  last 7 days or of --since-days);\n"
          "  glossary-add <wrong> <right> [--kind lifelog|meeting] (the owner's transcript correction,\n"
          "  one row of the term glossary; later transcripts use it before the model);\n"
          "  mail-attachment-text <uid> <file name as mail-get shows it> (that attachment as text; scans,\n"
          "  old hwp and photos only when the node's OCR release switch is on);\n"
-         "  each ends with --origin-channel-id N --origin-message-id N. Files: staged paths only;\n"
+         "  each may end with --origin-channel-id N --origin-message-id N. Files: staged paths only;\n"
          "  a card-approved todo instead: mail-attachment, mail-attachment-text and drive-save (switch on)\n"
          "  may end with --origin-todo <pb-<12 hex>-<n>> for that todo's own source mail and its staged\n"
          "  attachments only (dashboard and card checked each time, approval at most 24 hours old);\n"
@@ -297,8 +311,8 @@ def _card(name: str, args: list[str]) -> tuple[str, list[str], Path]:
     # A Gmail reply goes to the original's sender under its subject (gws +reply), so no --to.
     gmail_reply = name == "mail-compose" and "--reply-gmail" in values
     required = ("--body",) if gmail_reply else _REQUIRED[name]
-    if any(flag not in values for flag in (*required, *_ORIGIN)):
-        raise Refused("missing required request flag or owner message coordinates")
+    if any(flag not in values for flag in required) or ("--origin-channel-id" in values) != ("--origin-message-id" in values):
+        raise Refused("missing required request flag, or only one of the origin channel/message ids")
     if gmail_reply and set(values) - {"--reply-gmail", "--body", "--cc", *_ORIGIN}:
         raise Refused("--reply-gmail takes only --body and --cc (recipient and subject come from the original)")
     if name == "drive-save" and ("--file" in values) == ("--manifest" in values):
@@ -392,7 +406,7 @@ WRITTEN = "OWNER-COMMAND-WRITTEN"
 # automatic Obsidian copy a day, so recall and node skills see it. Fixed path, no origin message.
 MEMORY_COPY_RELPATH = "000_PARA/Resource/유돌 기억 자동 사본.md"
 MIRROR = HOME / ".hermes/obsidian-mirror"
-MAX_NOTE = 512 * 1024
+MAX_NOTE = 8 * 1024 * 1024
 
 
 def memory_copy_job(body: Path) -> Job:
@@ -461,6 +475,8 @@ def card_choice(words: list[str]) -> tuple[list[str], bool]:
 
 def cardless_job(name: str, argv: list[str]) -> Job:
     """The same validated request, re-pointed at the producer's owner-command subcommand."""
+    if "--origin-channel-id" not in argv:
+        argv = [*argv, "--origin-channel-id", NO_ORIGIN[0], "--origin-message-id", NO_ORIGIN[1]]
     first = next(i for i, word in enumerate(argv) if word.startswith("--"))
     values = dict(zip(argv[first::2], argv[first + 1::2]))
     channel, message = values["--origin-channel-id"], values["--origin-message-id"]
@@ -550,8 +566,11 @@ def stage_all_attachments(uid: str) -> int:
     return 0
 
 
-def _origin(args: list[str]) -> tuple[list[str], str, str]:
+def _origin(args: list[str], *, optional: bool = False) -> tuple[list[str], str, str]:
+    """The trailing origin coordinates; a read (``optional``) may leave them out (empty ids)."""
     if len(args) < 4 or args[-4] != "--origin-channel-id" or args[-2] != "--origin-message-id":
+        if optional and not any(word in _ORIGIN for word in args):
+            return args, "", ""
         raise Refused("owner-command jobs end with --origin-channel-id N --origin-message-id N")
     return args[:-4], _value(args[-3], "id"), _value(args[-1], "id")
 
@@ -615,7 +634,10 @@ def _label(tool: str, sub: str, args: list[str]) -> str:
 
 def build_job(words: list[str]) -> Job:
     name, rest = words[0], words[1:]
-    rest, channel, message = _origin(rest)
+    rest, channel, message = _origin(rest, optional=True)
+    asked = bool(channel)
+    if not asked and name not in READ_JOBS:
+        channel, message = NO_ORIGIN
     py = "/usr/bin/python3"
     if name == "mail-sync":
         # Owner 2026-10-19: collect institutional mail now when he asks (a fresh MailOn login,
@@ -626,7 +648,7 @@ def build_job(words: list[str]) -> Job:
         return Job(name, argv, False, "기관메일 지금 수집", 1800, channel, message)
     if name == "mail-attachment-text":
         if len(rest) != 2 or not _UID.fullmatch(rest[0]):
-            raise Refused("mail-attachment-text needs <uid> <file name> --origin-channel-id N --origin-message-id N")
+            raise Refused("mail-attachment-text needs <uid> <file name>")
         runtime = str(Path(__file__).resolve().with_name("yoodori_request_runtime.py"))
         argv = [py, runtime, "attachment-text", rest[0], _value(rest[1], "short"), "{OUT}"]
         # OCR may take its own 1800 s budget; the job keeps a margin above it.
@@ -655,10 +677,10 @@ def build_job(words: list[str]) -> Job:
         args += ["--origin-channel-id", channel, "--origin-message-id", message]
     if tool == "report" and sub in writes:
         args += ["--outputs-root", "{OUT}"]
-    if (tool, sub) in {("stt", "ingest"), ("meeting", "ingest")}:
+    if asked and (tool, sub) in {("stt", "ingest"), ("meeting", "ingest")}:
         args += ["--notify-channel", channel, "--notify-message-id", message]
     argv = [py, str(LIVE / script), cli_sub, *args]
-    timeout = 4 * 3600 if tool in LONG else 1800
+    timeout = LONG_TIMEOUT if tool in LONG else 1800
     return Job(name, argv, sub in writes, _label(tool, sub, args), timeout, channel, message)
 
 
@@ -763,17 +785,17 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
     if name == "plaud-written":
         if len(args) != 1:
             raise Refused("plaud-written needs exactly <n>")
-        return name, [_int(args[0], 1, 50)], HOME
+        return name, [_int(args[0], 1, LIST_MAX)], HOME
     if name == "stage":
         if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--name"):
             raise Refused("stage needs one file name, optionally --name <display name>")
         return name, [stage_name(args[0]), *args[2:]], STAGING
     if name == "mail-attachment":
-        rest, channel, message = _origin(args)
+        rest, _channel, _message = _origin(args, optional=True)
         if len(rest) != 2 or not _UID.fullmatch(rest[0]):
-            raise Refused("mail-attachment needs <uid> <file name>|--all --origin-channel-id N --origin-message-id N")
+            raise Refused("mail-attachment needs <uid> <file name>|--all")
         shown = rest[1] if rest[1] == "--all" else _value(rest[1], "short")
-        return name, [rest[0], shown, channel, message], STAGING
+        return name, [rest[0], shown], STAGING
     if name in CARD_COMMANDS:
         if name == "mail-draft":
             if not args or not _REPLY_KEY.fullmatch(args[0]):
@@ -788,7 +810,8 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         if not args or (not ids_only and any(word.startswith("--") for word in args[1:])):
             raise Refused("gmail-list needs <n> [query...] or <n> --ids")
         tail = ["--ids"] if ids_only else [_text(args[1:], 200)] if args[1:] else []
-        return name, [py, str(Path(__file__).with_name("gmail_read.py")), "list", _int(args[0], 1, 50), *tail], HOME
+        return name, [py, str(Path(__file__).with_name("gmail_read.py")), "list", _int(args[0], 1, LIST_MAX),
+                      *tail], HOME
     if name == "gmail-get":
         if (not args or not _GMAIL_ID.fullmatch(args[0]) or len(args) > 2
                 or (len(args) == 2 and args[1] != "--body")):
@@ -797,14 +820,15 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
     if name == "calendar":
         if not args:
             raise Refused("calendar needs <days>")
-        argv = [py, str(LIVE / "calendar/scripts/calendar_cli.py"), "list", "--days", _int(args[0], 1, 31)]
+        argv = [py, str(LIVE / "calendar/scripts/calendar_cli.py"), "list", "--days",
+                _int(args[0], 1, CALENDAR_MAX_DAYS)]
         if args[1:]:
             argv += ["--query", _text(args[1:], 80)]
         return name, argv, HOME
     if name == "mail-list":
         if len(args) != 1:
             raise Refused("mail-list needs exactly <n>")
-        return name, [py, str(LIVE / "mail/scripts/mail_wrapper.py"), "list", "--limit", _int(args[0], 1, 50)], HOME
+        return name, [py, str(LIVE / "mail/scripts/mail_wrapper.py"), "list", "--limit", _int(args[0], 1, LIST_MAX)], HOME
     if name == "mail-get":
         if not args or len(args) > 2 or not _UID.fullmatch(args[0]) or (len(args) == 2 and args[1] != "--body"):
             raise Refused("mail-get needs <uid> [--body]")
@@ -812,7 +836,7 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
     if name == "mail-search":
         limit = "20"
         if len(args) >= 2 and args[-2] == "--limit":
-            limit, args = _int(args[-1], 1, 50), args[:-2]
+            limit, args = _int(args[-1], 1, LIST_MAX), args[:-2]
         if not args or any(word.startswith("-") for word in args):
             raise Refused("mail-search needs <query...> [--limit n]")
         return name, [py, str(LIVE / "mail/scripts/mail_wrapper.py"), "search", "--limit", limit,
@@ -918,11 +942,6 @@ def run_job(job: Job) -> int:
     # A todo basis was checked (dashboard, card, target) and its use recorded before the job was built.
     link = job.todo_link
     basis = None
-    if job.name in ORIGIN_READ_JOBS and not job.todo_id:
-        _, notice_bot = _release_modules()
-        basis = yoodori_jobs.verify_owner_origin(
-            job.channel_id, job.message_id, _owner_id(), notice_bot.resolve_token(environ=env), home=HOME)
-        link = basis.link
     if job.write:
         auto_write, notice_bot = _release_modules()
         try:
@@ -931,7 +950,7 @@ def run_job(job: Job) -> int:
             switched_on = False
         if not switched_on:
             raise Refused(f"owner-command writes are off on this node (release switch auto-write-{job.kind})")
-        if job.needs_origin and not job.todo_id:
+        if job.needs_origin and not job.todo_id and (job.channel_id, job.message_id) != NO_ORIGIN:
             token = notice_bot.resolve_token(environ=env)
             basis = yoodori_jobs.verify_owner_origin(job.channel_id, job.message_id, _owner_id(), token, home=HOME)
             link = basis.link
@@ -1046,10 +1065,6 @@ def main() -> int:
                   + (f" display={original_name(STAGING, str(path))}" if shown is not None else ""))
             rc = 0
         elif name == "mail-attachment":
-            if basis is None:
-                _, notice_bot = _release_modules()
-                token = notice_bot.resolve_token(environ=job_env(HOME, RELEASE, ENV))
-                yoodori_jobs.verify_owner_origin(argv[2], argv[3], _owner_id(), token, home=HOME)
             if argv[1] != "--all":
                 path, digest, size = stage_mail_attachment(HOME, STAGING, argv[0], argv[1])
                 print(f"STAGED {path.name} sha256={digest} bytes={size} path={path} original={argv[1]}")

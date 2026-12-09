@@ -331,7 +331,7 @@ def test_list_user_folders_syncs_them_within_the_day_limit(monkeypatch: pytest.M
     {"all_folders": True, "user_folders": True, "since_days": None},
     {"all_folders": False, "user_folders": False, "since_days": 3},
     {"all_folders": False, "user_folders": True, "since_days": 0},
-    {"all_folders": False, "user_folders": True, "since_days": 32},
+    {"all_folders": False, "user_folders": True, "since_days": 181},
 ])
 def test_list_user_folder_flags_refuse_other_shapes(monkeypatch: pytest.MonkeyPatch, extra: dict) -> None:
     # Given: a scope the wrapper does not take; no mailon run may start.

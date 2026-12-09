@@ -127,7 +127,7 @@ def request(words: list[str]) -> dict[str, Json]:
             raise GmailReadError("usage")
         return {"status": "ok", "mail": _mail(_id(words[1]), len(words) == 3, with_recipients=True)}
     if (words[0] != "list" or len(words) not in {2, 3}
-            or not re.fullmatch(r"[0-9]{1,2}", words[1]) or not 1 <= int(words[1]) <= 50):
+            or not re.fullmatch(r"[0-9]{1,3}", words[1]) or not 1 <= int(words[1]) <= 500):
         raise GmailReadError("usage")
     # --ids answers the listed ids from the one list call and gets none of them: the new-mail watcher keeps
     # the ids it has seen and gets only a new one (gmail-get), instead of 30 gets every 2 minutes.

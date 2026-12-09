@@ -47,7 +47,7 @@ def test_plaud_written_without_a_ledger_is_empty(tmp_path: Path) -> None:
     assert gate.plaud_written(tmp_path, 5) == {"status": "ok", "notes": []}
 
 
-@pytest.mark.parametrize("words", [["plaud-written"], ["plaud-written", "0"], ["plaud-written", "51"],
+@pytest.mark.parametrize("words", [["plaud-written"], ["plaud-written", "0"], ["plaud-written", "501"],
                                    ["plaud-written", "3", "x"]])
 def test_plaud_written_takes_exactly_one_count(words: list[str]) -> None:
     # Given / When / Then: a missing, out-of-range or extra argument is refused.

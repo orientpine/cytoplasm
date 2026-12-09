@@ -106,23 +106,25 @@ def test_other_or_missing_attachments_are_refused_and_nothing_is_staged(
     assert not gate.STAGING.exists() or not any(gate.STAGING.iterdir())
 
 
-def test_without_a_verified_owner_message_nothing_is_copied(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Given: the origin is not the owner's recent message.
-    def refuse(*_a, **_k):
-        raise jobs.JobRefused("origin message is not the owner's own message")
+def test_staging_is_a_read_that_checks_no_origin(home: Path, monkeypatch: pytest.MonkeyPatch,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    # Given: any origin check would refuse (owner "불필요한 제약 걸지마", 2026-12-09: a read needs none).
+    monkeypatch.setattr(jobs, "verify_owner_origin", lambda *_a, **_k: pytest.fail("a read checked an origin"))
+    # When: staged with the trailing coordinates, and without any.
+    assert _run(monkeypatch, "9793361", NAME) == 0
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", f"mail-attachment 9793361 '{NAME}'")
+    assert gate.main() == 0
+    # Then: both copied the owner's attachment.
+    assert capsys.readouterr().out.count("STAGED mail-9793361-2.hwpx") == 2
 
-    monkeypatch.setattr(jobs, "verify_owner_origin", refuse)
-    # When / Then: refused before any read of the mailbox.
-    assert _run(monkeypatch, "9793361", NAME) == 2
-    assert not gate.STAGING.exists()
 
-
-def test_the_origin_is_required_and_a_link_outside_the_mail_runtime_is_refused(
+def test_half_an_origin_and_a_link_outside_the_mail_runtime_are_refused(
     home: Path, tmp_path: Path,
 ) -> None:
-    # Given / When / Then: no origin is a parse refusal.
+    # Given / When / Then: no origin is fine, half of one is a parse refusal.
+    assert gate.build(["mail-attachment", "9793361", NAME])[1] == ["9793361", NAME]
     with pytest.raises(gate.Refused):
-        gate.build(["mail-attachment", "9793361", NAME])
+        gate.build(["mail-attachment", "9793361", NAME, *ORIGIN[:2]])
     # Given: a recorded path that points outside the node's mail runtime.
     outside = tmp_path / "secret.txt"
     outside.write_bytes(b"x")

@@ -69,14 +69,20 @@ def verify_owner_origin(
     now: float | None = None, fetch: Fetch = _discord_get, home: Path | None = None,
 ) -> Origin:
     """The origin must be the owner's own (non-bot) message, or his tap on a question card, from the last 24 hours
-    (owner 2026-11-06 17:04 KST "카드 버튼 답을 노드가 근거로 받게 바꿔.")."""
-    from automation.owner_origin import OriginRefused, verify_owner_origin as verify
+    (owner 2026-11-06 17:04 KST "카드 버튼 답을 노드가 근거로 받게 바꿔."), or a lead Dori's post linking that request.
+
+    Owner "불필요한 제약 걸지마" (2026-12-09): the node config's ``card_bot_ids`` (the ZzangDori bot, the
+    dori-gate bot) are bots whose answered cards count, and ``lead_bot_ids`` are bots whose own post may link the
+    owner's request; that linked message is checked as the origin itself."""
+    from automation.owner_origin import OriginRefused, bot_ids, verify_owner_origin as verify
     from automation.owner_kakao import load_kakao_relay
 
+    config = (home or Path.home()) / ".hermes/interop/config.json"
     try:
-        relay = load_kakao_relay((home or Path.home()) / ".hermes/interop/config.json")
+        relay = load_kakao_relay(config)
         found = verify(channel_id, message_id, owner_id, token, now=now, fetch=fetch,
-                       card_answers=True, kakao_relay=relay)
+                       card_answers=True, card_bots=bot_ids(config, "card_bot_ids"),
+                       lead_bots=bot_ids(config, "lead_bot_ids"), kakao_relay=relay)
     except OriginRefused as error:
         raise JobRefused(str(error)) from None
     return Origin(found.channel_id, found.message_id, found.link, found.kakao, found.sent_at)

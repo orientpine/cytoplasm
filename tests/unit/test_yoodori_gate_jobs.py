@@ -121,11 +121,11 @@ def test_patent_stt_meeting_and_wiki_jobs(staged: Path) -> None:
     assert export.argv == [PY, f"{LIVE}/patent-prep/scripts/patent_cli.py", "export-now",
                            "--slug", "valve-seal", *ORIGIN] and export.write
     assert stt.argv[-4:] == ["--notify-channel", "123456789", "--notify-message-id", "987654321"]
-    assert stt.timeout == 4 * 3600
+    assert stt.timeout == 12 * 3600
 
 
 @pytest.mark.parametrize("words", [
-    ["doc", "report", "report", "--query", "x"],
+    ["doc", "report", "report", "--query", "x", *ORIGIN[:2]],
     ["doc", "report", "report", "--response-file", "/tmp/x", *ORIGIN],
     ["doc", "report", "report", "--outputs-root", "/tmp", *ORIGIN],
     ["doc", "doctype", "draft", "--inputs-json", "/etc/passwd", *ORIGIN],

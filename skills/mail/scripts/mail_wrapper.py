@@ -110,7 +110,7 @@ def cmd_list(args) -> int:
         return _error("list", "usage_error", "--all-folders 또는 --user-folders 중 하나만.")
     if args.since_days is not None and not (
             args.user_folders and 1 <= args.since_days <= mail_user_folders_mode.MAX_SINCE_DAYS):
-        return _error("list", "usage_error", "--since-days 1-31 은 --user-folders 와 함께만.")
+        return _error("list", "usage_error", f"--since-days 1-{mail_user_folders_mode.MAX_SINCE_DAYS} 은 --user-folders 와 함께만.")
     if args.sync:
         sync_argv = ["sync", "--limit", str(args.limit)] + (
             ["--folders", "all"] if args.all_folders else []
@@ -352,7 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--user-folders", action="store_true", default=False,
                    help="inbox plus user folders (never trash, spam, drafts); with --sync collect them too")
     s.add_argument("--since-days", type=int, default=None,
-                   help="with --user-folders --sync: days back the user folders are collected (1-31, default 7)")
+                   help="with --user-folders --sync: days back the user folders are collected "
+                        f"(1-{mail_user_folders_mode.MAX_SINCE_DAYS}, default 7)")
     s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("get", help="one mail by uid")

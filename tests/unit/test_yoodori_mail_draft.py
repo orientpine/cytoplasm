@@ -45,12 +45,13 @@ def test_decoded_instruction_limits_and_shell_characters_are_refused(owner, inst
         gate.build(["mail-draft", "1008-0800-3", "--instruction-b64", b64(instruction), *ORIGIN])
 
 
-def test_maximum_instruction_is_accepted_and_origins_are_required(owner) -> None:
+def test_maximum_instruction_is_accepted_and_origins_are_whole_or_absent(owner) -> None:
     # Given: exactly 2000 decoded Unicode characters.
     args = ["mail-draft", "1008-0800-3", "--instruction-b64", b64("가" * 2000)]
     # When / Then: the upper bound is inclusive, but both origin coordinates are mandatory.
     assert "가" * 2000 in gate.build([*args, *ORIGIN])[1]
-    for tail in ([], ORIGIN[:2], ORIGIN[2:], [*ORIGIN, "--watch", "1"]):
+    assert "가" * 2000 in gate.build(args)[1]
+    for tail in (ORIGIN[:2], ORIGIN[2:], [*ORIGIN, "--watch", "1"]):
         with pytest.raises(gate.Refused):
             gate.build([*args, *tail])
     with pytest.raises(gate.Refused):

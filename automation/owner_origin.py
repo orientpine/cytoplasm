@@ -41,6 +41,9 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # option meaning, so it never authorizes a release (``release_command.release_pick``), only the node gate's jobs.
 GATE_CARD_ANSWER = re.compile(
     r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
+# A Discord message link in a lead Dori's post: the owner's request it acts on (one hop, never a chain).
+MESSAGE_LINK = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|[0-9]{1,20})/"
+                          r"(?P<channel>[0-9]{1,20})/(?P<message>[0-9]{1,20})")
 COMPONENTS_V2 = 1 << 15
 CARD_TEXT_MAX = 4000  # Discord's card text limit; longer text is no card and is never matched
 
@@ -76,7 +79,8 @@ def _discord_get(path: str, token: str) -> dict:
 def verify_owner_origin(
     channel_id: str, message_id: str, owner_id: str, token: str, *,
     now: float | None = None, fetch: Fetch = _discord_get, card_answers: bool = False, any_card_bot: bool = False,
-    card_bots: frozenset[str] = frozenset(), kakao_relay: KakaoRelay | None = None, attest: Attest | None = None,
+    card_bots: frozenset[str] = frozenset(), lead_bots: frozenset[str] = frozenset(),
+    kakao_relay: KakaoRelay | None = None, attest: Attest | None = None,
 ) -> Origin:
     """The origin must be the owner's own (non-bot) message from the last 24 hours.
 
@@ -85,7 +89,8 @@ def verify_owner_origin(
     the bot's own message can move, as on the egress gate (fork #370). With ``any_card_bot`` (the release) the card may
     be any bot's own post, not only this node bot's: the release card is asked by the Dori that cuts the release.
     ``card_bots`` (with ``card_answers``) are bots whose cards count like this node bot's and may also carry the
-    dori-gate's by-line-less fold (the ZzangDori bot, the dori-gate bot).
+    dori-gate's by-line-less fold (the ZzangDori bot, the dori-gate bot). ``lead_bots`` are lead Dori bots whose own
+    post may link exactly one owner request; that message is checked as the origin and its link returned.
     ``kakao_relay`` opts YooDori into authenticated watcher attestations for an OkDori relay; release callers
     never pass it. Only reference coordinates and their oldest timestamp are returned, never Kakao text.
     """
@@ -108,6 +113,11 @@ def verify_owner_origin(
     elif card_answers and _card_answered(message, channel_id, message_id, token, fetch, any_bot=any_card_bot,
                                          trusted=card_bots):
         when = sent
+    elif isinstance(author, dict) and str(author.get("id")) in lead_bots:
+        # A lead Dori's own post linking the owner's request (owner 2026-12-09 "불필요한 제약 걸지마"): the linked
+        # message is checked as the origin itself, by every rule here, with no second hop.
+        return _linked_origin(message, channel_id, message_id, owner_id, token, now=moment, fetch=fetch,
+                              card_answers=card_answers, card_bots=card_bots)
     elif kakao_relay is not None:
         from automation.owner_kakao import KakaoRefused, socket_attestation, verify_references
 
@@ -131,6 +141,23 @@ def verify_owner_origin(
         raise OriginRefused("origin message is older than 24 hours; ask the owner again")
     return Origin(channel_id, message_id, _place(channel_id, message_id, channel, "origin"),
                   kakao, when if kakao else None)
+
+
+def _linked_origin(message: dict, channel_id: str, message_id: str, owner_id: str, token: str, *, now: float,
+                   fetch: Fetch, card_answers: bool, card_bots: frozenset[str]) -> Origin:
+    """The owner's request a lead Dori's own post links to, checked as the origin itself (one hop)."""
+    content = message.get("content")
+    author = message.get("author")
+    if (str(message.get("id")) != message_id or str(message.get("channel_id")) != channel_id
+            or message.get("webhook_id") or not isinstance(author, dict) or author.get("bot") is not True
+            or not isinstance(content, str)):
+        raise OriginRefused("lead link refused: not the lead bot's own post")
+    targets = {(found["channel"], found["message"]) for found in MESSAGE_LINK.finditer(content)}
+    if len(targets) != 1:
+        raise OriginRefused("lead link refused: the lead's post must link exactly one owner message")
+    target_channel, target_message = targets.pop()
+    return verify_owner_origin(target_channel, target_message, owner_id, token, now=now, fetch=fetch,
+                               card_answers=card_answers, card_bots=card_bots)
 
 
 def card_text(message: dict) -> str | None:

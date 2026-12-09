@@ -101,7 +101,7 @@ def test_all_card_commands_build_real_request_cli_argv(staged: Path, monkeypatch
 
 
 @pytest.mark.parametrize("args", [
-    ["--to", "a@b.invalid", "--subject", "s", "--body", "b"],
+    ["--to", "a@b.invalid", "--subject", "s", "--body", "b", "--origin-channel-id", "123"],
     ["--to", "not-an-email", "--subject", "s", "--body", "b", *ORIGIN],
     ["--to", "a@b.invalid,c@d.invalid", "--subject", "s", "--body", "b", *ORIGIN],
     ["--to", "a@b.invalid", "--to", "not-an-email", "--subject", "s", "--body", "b", *ORIGIN],
@@ -139,7 +139,7 @@ def test_mail_compose_takes_every_to_like_bcc() -> None:
 
 
 @pytest.mark.parametrize("command", [
-    ["calendar", "0"], ["calendar", "32"], ["mail-list", "51"],
+    ["calendar", "0"], ["calendar", "367"], ["mail-list", "501"],
     ["mail-get", "../123"], ["status", "extra"], ["recall", "x" * 301],
     ["todo-request", "--title", "t", "--due", "tomorrow", *ORIGIN],
     ["todo-request", "--title", "t", "--due", "2026-11-01", *ORIGIN],

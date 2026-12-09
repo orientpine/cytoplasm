@@ -131,7 +131,7 @@ def test_now_takes_the_gate_scope(monkeypatch, capsys, words, scope) -> None:
 
 
 @pytest.mark.parametrize("words", [
-    ["--user-folders", "--since-days", "0"], ["--user-folders", "--since-days", "32"],
+    ["--user-folders", "--since-days", "0"], ["--user-folders", "--since-days", "181"],
     ["--user-folders", "--since-days", "-1"], ["--since-days", "3"], ["--all-folders"],
     ["--user-folders", "--user-folders"], ["--user-folders", "--since-days"],
 ])

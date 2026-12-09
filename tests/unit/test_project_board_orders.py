@@ -280,7 +280,7 @@ def test_the_yoodori_gate_marks_one_dashboard_todo_done_through_fixed_argv() -> 
                   ["todo-done", TODO_ID + "x"], ["todo-done", "../pb-9e9899a8a04b-1"],
                   ["todo-done", TODO_ID, "--status", "열림"], ["todo-done", TODO_ID, "--by", "형"],
                   ["todo-done", TODO_ID, "--note"], ["todo-done", TODO_ID, "--note", "a", "--note", "b"],
-                  ["todo-done", TODO_ID, "--note", "x" * 201], ["todo-done", TODO_ID, "--note", "a(b)"],
+                  ["todo-done", TODO_ID, "--note", "x" * 2001], ["todo-done", TODO_ID, "--note", "a(b)"],
                   ["todo-done", TODO_ID, "--note", "줄\n바꿈"], ["todo-done", TODO_ID, "--note", "  "]):
         with pytest.raises(gate.Refused):
             gate.build(words)

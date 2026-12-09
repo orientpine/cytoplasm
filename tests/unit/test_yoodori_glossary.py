@@ -44,7 +44,7 @@ def test_glossary_add_takes_the_meeting_kind():
     ["glossary-add", "주간기관", "주관기관", "세번째", *ORIGIN],
     ["glossary-add", "--kind", "mail", "가", "나", *ORIGIN],
     ["glossary-add", "주간기관", "--out", *ORIGIN],
-    ["glossary-add", "주간기관", "주관기관"],
+    ["glossary-add", "주간기관", "주관기관", *ORIGIN[:2]],
 ])
 def test_glossary_add_refuses_malformed_requests(words):
     # Given a missing word, an extra word, an unknown kind, a smuggled flag or no origin.

@@ -214,7 +214,8 @@ def now(words: list[str] | None = None) -> int:
     """YooDori's on-request collection: wait for a running one, then collect once."""
     scope = _now_scope(words or [])
     if scope is None:
-        print("MAIL-SYNC-NOW refused: --now takes only --user-folders [--since-days 1-31]")
+        print(f"MAIL-SYNC-NOW refused: --now takes only --user-folders "
+              f"[--since-days 1-{_folders_mode().MAX_SINCE_DAYS}]")
         return 2
     _load_env_secrets()
     held = collection_lock(NOW_WAIT_SECONDS)

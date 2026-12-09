@@ -33,8 +33,10 @@ def test_mail_sync_is_a_read_job_running_the_watch_once() -> None:
     assert job.write is False
     with pytest.raises(gate.Refused):
         gate.build_job(["mail-sync", "--limit", "5", *ORIGIN])
+    # A read needs no origin (owner "불필요한 제약 걸지마", 2026-12-09); half of one is still refused.
+    assert gate.build_job(["mail-sync"]).argv == job.argv
     with pytest.raises(gate.Refused):
-        gate.build_job(["mail-sync"])
+        gate.build_job(["mail-sync", *ORIGIN[2:]])
 
 
 WATCH = ["/usr/bin/python3", "/srv/autophagy-skills/live/mail/scripts/mail_sync_watch.py", "--now"]
@@ -44,6 +46,7 @@ WATCH = ["/usr/bin/python3", "/srv/autophagy-skills/live/mail/scripts/mail_sync_
     (["--all-folders"], ["--user-folders"]),
     (["--all-folders", "--since-days", "1"], ["--user-folders", "--since-days", "1"]),
     (["--all-folders", "--since-days", "31"], ["--user-folders", "--since-days", "31"]),
+    (["--all-folders", "--since-days", "180"], ["--user-folders", "--since-days", "180"]),
     (["--all-folders", "--since-days", "007"], ["--user-folders", "--since-days", "7"]),
 ])
 def test_mail_sync_takes_the_user_folder_scope(scope: list[str], tail: list[str]) -> None:
@@ -55,7 +58,7 @@ def test_mail_sync_takes_the_user_folder_scope(scope: list[str], tail: list[str]
 
 @pytest.mark.parametrize("scope", [
     ["--all-folders", "--since-days", "0"],
-    ["--all-folders", "--since-days", "32"],
+    ["--all-folders", "--since-days", "181"],
     ["--all-folders", "--since-days", "-1"],
     ["--all-folders", "--since-days", "01x"],
     ["--all-folders", "--since-days", "1000"],
@@ -85,24 +88,11 @@ def test_mail_sync_day_cap_matches_the_mail_skill() -> None:
     assert gate.MAIL_SYNC_MAX_DAYS == module.MAX_SINCE_DAYS
 
 
-def test_mail_sync_starts_only_for_a_verified_owner_message(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Given: the origin is not the owner's recent message.
-    def refuse(*_args, **_kwargs):
-        raise jobs.JobRefused("origin is not the owner's message")
-
-    monkeypatch.setattr(jobs, "verify_owner_origin", refuse)
-    # When / Then: no job and no MailOn login.
-    with pytest.raises(jobs.JobRefused):
-        gate.run_job(gate.build_job(["mail-sync", *ORIGIN]))
-    assert not jobs.jobs_root(home).exists()
-
-
-def test_mail_sync_records_the_owner_link_when_verified(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Given: the owner's own message.
-    link = "https://discord.com/channels/9/123456789/987654321"
-    monkeypatch.setattr(jobs, "verify_owner_origin", lambda *a, **k: jobs.Origin("123456789", "987654321", link))
-    # When: the job starts.
+def test_mail_sync_starts_without_any_origin_check(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given: any origin check would refuse; a collection is a read.
+    monkeypatch.setattr(jobs, "verify_owner_origin", lambda *_a, **_k: pytest.fail("a read checked an origin"))
+    # When: the job starts with the coordinates it was given.
     gate.run_job(gate.build_job(["mail-sync", *ORIGIN]))
-    # Then: its record carries the owner link and is not a write.
+    # Then: its record keeps them as a label, with no link, and is not a write.
     [spec] = [json.loads(path.read_text()) for path in jobs.jobs_root(home).rglob("spec.json")]
-    assert spec["origin"]["link"] == link and spec["write"] is False
+    assert spec["origin"]["channel_id"] == ORIGIN[1] and spec["origin"]["link"] == "" and spec["write"] is False

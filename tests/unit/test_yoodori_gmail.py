@@ -34,7 +34,7 @@ def test_gate_builds_only_the_gmail_read_helper(words: list[str], expected: list
 
 
 @pytest.mark.parametrize("words", [
-    ["gmail-list"], ["gmail-list", "0"], ["gmail-list", "51"], ["gmail-list", "2", "x" * 201],
+    ["gmail-list"], ["gmail-list", "0"], ["gmail-list", "501"], ["gmail-list", "2", "x" * 201],
     ["gmail-get"], ["gmail-get", "abcdef0"], ["gmail-get", "a" * 33],
     ["gmail-get", "ABCDEF012345"], ["gmail-get", "../" + ID], ["gmail-get", ID, "--raw"],
     ["gmail-list", "--ids"], ["gmail-list", "2", "--ids", "is:unread"], ["gmail-list", "2", "is:unread", "--ids"],

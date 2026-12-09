@@ -2,6 +2,7 @@
 file-relay client, and YooDori reads a saved mail attachment as text through the same extractor."""
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import sqlite3
@@ -10,7 +11,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -128,32 +128,31 @@ def _mailbox(home: Path, name: str, payload: bytes) -> None:
     (folder / name).write_bytes(payload)
 
 
-def test_attachment_text_job_is_a_read_that_needs_the_owner_message():
-    job = gate.build_job(["mail-attachment-text", "9793361", "공고문 2026.pdf", *ORIGIN])
+def test_attachment_text_job_is_a_read_that_needs_no_origin():
+    job = gate.build_job(["mail-attachment-text", "9793361", "공고문 2026.pdf"])
     assert job.write is False and job.timeout > document_text.OCR_TIMEOUT_SECONDS
     assert job.argv[2:] == ["attachment-text", "9793361", "공고문 2026.pdf", "{OUT}"]
     assert Path(job.argv[1]).name == "yoodori_request_runtime.py"
+    assert gate.build_job(["mail-attachment-text", "9793361", "공고문 2026.pdf", *ORIGIN]).argv == job.argv
     with pytest.raises(gate.Refused):
-        gate.build_job(["mail-attachment-text", "9793361", "공고문 2026.pdf"])
+        gate.build_job(["mail-attachment-text", "9793361", "공고문 2026.pdf", *ORIGIN[:2]])
     with pytest.raises(gate.Refused):
         gate.build_job(["mail-attachment-text", "abc", "x.pdf", *ORIGIN])
 
 
-def test_attachment_text_starts_only_for_a_verified_owner_message(tmp_path, monkeypatch):
-    # Given: the origin is not the owner's message.
+def test_attachment_text_never_checks_an_origin(tmp_path, monkeypatch):
+    # Given: any origin check would refuse (a read needs none, owner "불필요한 제약 걸지마" 2026-12-09).
     monkeypatch.setattr(gate, "HOME", tmp_path / "home")
-    monkeypatch.setattr(gate, "_release_modules",
-                        lambda: (None, SimpleNamespace(resolve_token=lambda environ=None: "t")))
-    monkeypatch.setattr(gate, "_owner_id", lambda: "111111111111111111")
-
-    def refuse(*_a, **_k):
-        raise gate.yoodori_jobs.JobRefused("origin is not the owner's message")
-
-    monkeypatch.setattr(gate.yoodori_jobs, "verify_owner_origin", refuse)
-    # When / Then: no job directory, nothing read.
-    with pytest.raises(gate.yoodori_jobs.JobRefused):
-        gate.run_job(gate.build_job(["mail-attachment-text", "9793361", "x.pdf", *ORIGIN]))
-    assert not gate.yoodori_jobs.jobs_root(gate.HOME).exists()
+    monkeypatch.setattr(gate.yoodori_jobs, "verify_owner_origin",
+                        lambda *_a, **_k: pytest.fail("a read checked an origin"))
+    monkeypatch.setattr(gate.yoodori_jobs, "launch", lambda path, env: None)
+    monkeypatch.setattr(gate.yoodori_jobs, "wait", lambda path, seconds: False)
+    # When / Then: the job starts with or without coordinates, and records no link.
+    for tail in ([], ORIGIN):
+        assert gate.run_job(gate.build_job(["mail-attachment-text", "9793361", "x.pdf", *tail])) == 0
+    specs = [json.loads(p.read_text()) for p in gate.yoodori_jobs.jobs_root(gate.HOME).rglob("spec.json")]
+    assert sorted(s["origin"]["channel_id"] for s in specs) == ["", ORIGIN[1]]
+    assert {s["origin"]["link"] for s in specs} == {""}
 
 
 def test_attachment_text_writes_the_full_text_and_prints_a_preview(tmp_path, monkeypatch, capsys):

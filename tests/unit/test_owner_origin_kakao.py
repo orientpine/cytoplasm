@@ -230,10 +230,9 @@ def test_yoodori_loads_opt_in_from_its_owner_config(watcher, tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("words", [
-    ["mail-sync"], ["mail-attachment-text", "777", "synthetic.pdf"],
     ["doc", "report", "report", "--query", "synthetic", "--title", "synthetic"],
 ])
-def test_gate_persists_kakao_basis_for_read_and_write_jobs(watcher, tmp_path: Path,
+def test_gate_persists_kakao_basis_for_write_jobs(watcher, tmp_path: Path,
                                                          monkeypatch: pytest.MonkeyPatch, words: list[str]) -> None:
     relay, _, _ = watcher
     config = tmp_path / ".hermes/interop/config.json"

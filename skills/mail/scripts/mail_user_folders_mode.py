@@ -9,7 +9,7 @@ import mail_runtime
 #: Days back a user-folder collection reaches when the caller names none.
 DEFAULT_SINCE_DAYS = 7
 #: Most days back a user-folder collection may reach (same cap as the YooDori gate).
-MAX_SINCE_DAYS = 31
+MAX_SINCE_DAYS = 180
 
 
 def mode() -> str:
