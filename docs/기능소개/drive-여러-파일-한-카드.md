@@ -13,7 +13,7 @@
 **메일 첨부 셋을 한 번에.** 형: "이 메일 첨부 다 드라이브 받은 첨부 폴더에 저장해 줘."
 
 1. 유돌: `mail-attachment <uid> --all`(좌표는 2026-12-09부터 필요 없음) → 노드가 저장된 첨부를 모두 staging 에 복사하고 파일마다 `STAGED …` 한 줄. 노드에 없는 첨부는 `NOT-STAGED …` 로 알리고 나머지는 계속한다(최대 200개; 20개 넘는 묶음은 `drive-save --manifest` 카드로).
-2. 유돌: `drive-save --file mail-<uid>-1.pdf --file mail-<uid>-2.hwp --file mail-<uid>-3.xlsx --summary '<설명>' --folder <폴더 id>`(끝에 형 글 좌표). 받은 첨부는 원래 이름으로 저장된다.
+2. 유돌: `drive-save --file mail-<uid>-1.pdf --file mail-<uid>-2.hwp --file mail-<uid>-3.xlsx --summary '<설명>' --folder <폴더 id>`(형 글 좌표는 2026-12-09부터 선택). 받은 첨부는 원래 이름으로 저장된다.
 3. 카드(판본 `effect-request-v2`): `파일 3개(합계 …) — 이 목록 전체가 승인 해시에 묶인다` 아래 파일별 한 줄, `저장 폴더: <이름> (경로 …, id …)`, 비공개 안내. 형 ✅ 한 번.
 4. 워처가 파일마다 비공개로 올리고 다시 내려받아 sha256 을 확인한 뒤, 같은 스레드에 파일별 ✅ 와 링크를 남긴다.
 

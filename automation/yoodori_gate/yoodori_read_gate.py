@@ -571,7 +571,7 @@ def _origin(args: list[str], *, optional: bool = False) -> tuple[list[str], str,
     if len(args) < 4 or args[-4] != "--origin-channel-id" or args[-2] != "--origin-message-id":
         if optional and not any(word in _ORIGIN for word in args):
             return args, "", ""
-        raise Refused("owner-command jobs end with --origin-channel-id N --origin-message-id N")
+        raise Refused("an origin is optional; when given it ends the command as --origin-channel-id N --origin-message-id N")
     return args[:-4], _value(args[-3], "id"), _value(args[-1], "id")
 
 
@@ -656,8 +656,7 @@ def build_job(words: list[str]) -> Job:
     if name == "glossary-add":
         kind, rest = _glossary_kind(rest)
         if len(rest) != 2 or any(word.startswith("-") for word in rest):
-            raise Refused("glossary-add needs <wrong> <right> [--kind lifelog|meeting] "
-                          "--origin-channel-id N --origin-message-id N")
+            raise Refused("glossary-add needs <wrong> <right> [--kind lifelog|meeting]")
         wrong, right = (_value(word, "short") for word in rest)
         argv = [py, "-m", "automation.term_glossary", "add", "--kind", kind, wrong, right]
         return Job(name, argv, True, f"용어집 {wrong} → {right}"[:160], 120, channel, message)

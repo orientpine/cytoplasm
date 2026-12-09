@@ -48,7 +48,7 @@ agent 표식 `.hermes/mail-user-folders.mode`를 배포·재조회한다. 메일
 문서 글자 읽기는 `document_ocr`의 기본 꺼짐 릴리스 스위치다. `release-flags/document-ocr`의
 정확한 `on`을 같은 HEAD 승인 표면에 묶고, 선언된 `push_file`로 agent 표식을 배포·재조회한다.
 표식이 켜지면 `document_text`가 같은 모듈의 파일 넘기기 클라이언트(`~/outbox/ocr`→운영자 중계기→
-`~/inbox/ocr`)를 부르며, 유돌 게이트 `mail-attachment-text`(형 글 근거, 쓰기 원장 없음)도 그 추출기를 쓴다.
+`~/inbox/ocr`)를 부르며, 유돌 게이트 `mail-attachment-text`(읽기 잡, 2026-12-09부터 좌표 불필요, 쓰기 원장 없음)도 그 추출기를 쓴다.
 카드 staging에는 이 모듈을 포함한다([소개](../docs/기능소개/문서-글자읽기-OCR-연결.md)).
 
 2026-10-19 소유자 “끄지 말고 삭제”와 Q282로 메모리 예약 작업 둘과
