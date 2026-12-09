@@ -29,10 +29,12 @@ ORIGIN_MAX_AGE_S = 24 * 3600
 # "카드 버튼 답을 노드가 근거로 받게 바꿔.", Q523 2026-11-07 for the egress gate): the same rule as the fork's dori-gate
 # (orientpine/omo-dori-mode-experimental#370). The fork folds a tapped card into one text,
 # "✅ **Q<n>** <question>\n→ **<answer>**\n-# <by> · <when>", <by> being its words.byButton.
-CARD_ANSWER = re.compile(r"(?:✅|\[[^\]\n]+\]) \*\*Q[1-9][0-9]*\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>(?s:.+?))\*\*\n"
+# A question id is the fork's Q<n> or the egress gate's own QG<n> (/_gate/ask, ASK_QID in the fork's gate.py).
+QUESTION_ID = r"QG?[1-9][0-9]*"
+CARD_ANSWER = re.compile(rf"(?:✅|\[[^\]\n]+\]) \*\*{QUESTION_ID}\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>(?s:.+?))\*\*\n"
                          r"-# (?P<by>[^\n·]+?) · [^\n]+")
 CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
-# The dori-gate's own question card (/_gate/ask) folds without a by-line, "✅ **Q<n>** <question>\n→ **<i>. <answer>**",
+# The dori-gate's own question card (/_gate/ask) folds without a by-line, "✅ **QG<n>** <question>\n→ **<i>. <answer>**",
 # and the gate folds it only for the owner's own button press: dori-gate ``answer_ask`` (fork egress gate gate.py,
 # orientpine/omo-dori-mode-experimental#612) answers a component interaction with the UPDATE_MESSAGE fold only when the
 # interaction's member is the configured owner, on its own ask card in an allowed channel, never twice; anyone else
@@ -41,7 +43,7 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 # option meaning, so it never authorizes a release by itself (a release card needs the gate's signed receipt,
 # ``release_command.gate_receipt``), only the node gate's jobs.
 GATE_CARD_ANSWER = re.compile(
-    r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
+    rf"✅ \*\*{QUESTION_ID}\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
 # A Discord message link in a lead Dori's post: the owner's request it acts on (one hop, never a chain).
 MESSAGE_LINK = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|[0-9]{17,20})/"
                           r"(?P<channel>[0-9]{17,20})/(?P<message>[0-9]{17,20})(?![0-9A-Za-z])")
