@@ -135,13 +135,15 @@ def test_disabled_team_is_neither_resolved_nor_fetched(tmp_path, monkeypatch):
     def request(path, _token, _log):
         requests.append(path)
         if path.startswith("/guilds/"):
-            return [{"id": "log-id", "name": "agents-log"}]
+            return [{"id": "log-id", "name": "agents-log"}, {"id": "team-id", "name": "team"}]
         if path == "/users/@me":
             return {"id": "self"}
         return []
 
     monkeypatch.setattr(discord_team, "_request", request)
-    docs, _ = collect_documents(config, {}, set(), {"discord"}, [], [], {})
+    log_lines, skipped = [], {}
+    docs, _ = collect_documents(config, {}, set(), {"discord"}, [], log_lines, skipped)
     assert docs == []
     assert any("/channels/log-id/messages" in path for path in requests)
-    assert not any("team" in path for path in requests)
+    assert not any("team-id" in path for path in requests)
+    assert (log_lines, skipped) == ([], {})
