@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -68,6 +69,10 @@ def _load(folder: Path) -> dict[str, dict[str, object]]:
     try:
         raw = json.loads((folder / STATE).read_text(encoding="utf-8"))
     except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as failure:
+        print(f"FAULT-INBOX-STATE-UNREADABLE reason={type(failure).__name__} — 열린 문제를 비운 상태로 다시 셈다",
+              file=sys.stderr, flush=True)
         return {}
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 

@@ -244,8 +244,7 @@ def _to_inbox(home: Path, job: Job, found: Trouble | None, now: datetime) -> Non
         event = fault_inbox.clear(home, "cron", job.name, now)
     else:
         what = "실패" if found.kind.startswith("fail") else "경고"
-        account = home.name
-        action = (f"sudo -n -u {account} -H env XDG_RUNTIME_DIR=/run/user/$(id -u {account}) "
+        action = (f"sudo -n -u {home.name} -H env XDG_RUNTIME_DIR=/run/user/{os.getuid()} "
                   f"journalctl --user -u {unit_names(job.name)[0]} -n 80 --no-pager")
         issue = fault_inbox.Issue("cron", job.name, f"정기 작업 {what}: {found.reason}", action)
         event = fault_inbox.observe(home, issue, now, open_after=2)
@@ -267,6 +266,8 @@ def deliver(home: Path, job: Job, rc: int, text: str, send: Send | None = None,
     moment = now or datetime.now(UTC)
     body = text.strip()
     inbox = fault_channel(home) is not None
+    if inbox:
+        _save_alert(home, job.name, None)
     state = {} if inbox else _alert_state(home, job.name)
     if rc == 0 and (not body or body in SILENT) and not state:
         if inbox:

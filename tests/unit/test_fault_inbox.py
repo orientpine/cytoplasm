@@ -72,6 +72,7 @@ def test_a_lasting_failure_opens_once_goes_stale_once_and_closes_once(
     assert opened["first"] == START.isoformat(timespec="seconds")
     assert opened["summary"] == "정기 작업 실패: 시간 안에 끝나지 않았어요"
     assert "journalctl --user -u" in str(opened["action"]) and "mail-triage-watch" in str(opened["action"])
+    assert "$(" not in str(opened["action"]) and "`" not in str(opened["action"]), "조치 줄은 셸 확장 없는 글자 그대로"
     assert len({row["id"] for row in rows}) == 3, "사건마다 다른 id — 다리가 한 번씩만 넘긴다"
     assert rows[1]["last"] == (START + timedelta(hours=24)).isoformat(timespec="seconds")
     assert all("error_code" not in str(row["text"]) and "FAIL" not in str(row["text"]) for row in rows)
@@ -121,3 +122,25 @@ def test_doctor_and_cron_issues_of_one_account_do_not_close_each_other(tick: Tic
     _ = alarm.to_inbox("agent", (), home=tmp_path, now=START + timedelta(minutes=20))
 
     assert [row["kind"] for row in _rows(tmp_path)] == ["fault-open"]
+
+
+def test_an_unreadable_open_state_is_reported_and_faults_keep_being_counted(
+    tick: Tick, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / fault_inbox.DIR
+    folder.mkdir(parents=True)
+    (folder / fault_inbox.STATE).write_text("{not json", encoding="utf-8")
+    tick(0, 7, FAIL)
+    tick(15, 7, FAIL)
+
+    assert "FAULT-INBOX-STATE-UNREADABLE" in capsys.readouterr().err
+    assert [row["kind"] for row in _rows(tmp_path)] == ["fault-open"]
+
+
+def test_inbox_mode_drops_the_old_channel_alert_state(tick: Tick, tmp_path: Path) -> None:
+    old = tmp_path / ".hermes" / "cron-timers" / "alerts" / "mail-triage-watch.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"kind": "fail:7", "sent_at": "2026-12-08T00:00:00+00:00"}', encoding="utf-8")
+    tick(0, 0)
+
+    assert not old.exists(), "되돌린 뒤 옛 상태로 엉뚱한 「다시 정상」 글이 나가지 않는다"
