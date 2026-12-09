@@ -22,10 +22,15 @@ if TYPE_CHECKING:
     from automation.interop.approval_types import ApprovalContext, ExternalEffectDecision
 
 
+#: The gate's coordinate-less owner-account write (owner Q850, 2026-12-09): the only non-numeric origin accepted.
+OWNER_POLICY = ("owner-policy", "Q850-owner-account-write")
+
+
 def write_now(args: argparse.Namespace) -> int:
     """Reuse the guarded connector; never mint an approval or post a card."""
     channel, message = args.origin_channel_id, args.origin_message_id
-    if not channel.isascii() or not channel.isdecimal() or not message.isascii() or not message.isdecimal():
+    if (channel, message) != OWNER_POLICY and (
+            not channel.isascii() or not channel.isdecimal() or not message.isascii() or not message.isdecimal()):
         raise TodoError("owner command requires numeric origin coordinates", 3)
     request = TaskRequest(args.tasklist, args.title, args.notes, args.due)
     runtime = todo.repo_root()

@@ -140,6 +140,10 @@ READ_JOBS = frozenset({"mail-sync", "mail-attachment-text"})
 # copy, and its ledger row says who (짱돌), what (the label) and when, never content. An origin that is given is
 # still checked, so a recorded link is always the owner's own request. Outbound steps keep their ✅ card.
 NO_ORIGIN = ("zzangdori", "Q850-owner-account-write")
+#: What a producer CLI that requires origin flags gets for a coordinate-less write (only the job ledger keeps NO_ORIGIN):
+#: an owner-policy pair like memory-copy's, so no producer stores a made-up Discord id as a notice target. The
+#: calendar and todo owner-command paths accept exactly this pair besides numeric coordinates.
+OWNER_POLICY = ("owner-policy", "Q850-owner-account-write")
 #: Most days back a gate-run user-folder collection may reach (the mail skill's own cap).
 MAIL_SYNC_MAX_DAYS = 180
 LONG = frozenset({"proposal", "stt", "meeting"})
@@ -475,11 +479,13 @@ def card_choice(words: list[str]) -> tuple[list[str], bool]:
 
 def cardless_job(name: str, argv: list[str]) -> Job:
     """The same validated request, re-pointed at the producer's owner-command subcommand."""
-    if "--origin-channel-id" not in argv:
-        argv = [*argv, "--origin-channel-id", NO_ORIGIN[0], "--origin-message-id", NO_ORIGIN[1]]
+    given = "--origin-channel-id" in argv
+    if not given:
+        # Every owner-command subcommand requires the flags: it gets the policy pair, the ledger NO_ORIGIN.
+        argv = [*argv, "--origin-channel-id", OWNER_POLICY[0], "--origin-message-id", OWNER_POLICY[1]]
     first = next(i for i, word in enumerate(argv) if word.startswith("--"))
     values = dict(zip(argv[first::2], argv[first + 1::2]))
-    channel, message = values["--origin-channel-id"], values["--origin-message-id"]
+    channel, message = (values["--origin-channel-id"], values["--origin-message-id"]) if given else NO_ORIGIN
     if name == "calendar-request":
         argv = [*argv[:2], "owner-create", *argv[3:]]
         label = "형 일정 1건"
@@ -673,7 +679,8 @@ def build_job(words: list[str]) -> Job:
     cli_sub = sub
     if tool == "patent" and sub == "export":
         cli_sub = "export-now"
-        args += ["--origin-channel-id", channel, "--origin-message-id", message]
+        produced = (channel, message) if asked else OWNER_POLICY
+        args += ["--origin-channel-id", produced[0], "--origin-message-id", produced[1]]
     if tool == "report" and sub in writes:
         args += ["--outputs-root", "{OUT}"]
     if asked and (tool, sub) in {("stt", "ingest"), ("meeting", "ingest")}:

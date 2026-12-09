@@ -42,8 +42,8 @@ CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
 GATE_CARD_ANSWER = re.compile(
     r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?:(?!\n→ \*\*)[\s\S])+?)\n→ \*\*(?P<answer>[1-9][0-9]*\. [^\n]+?)\*\*")
 # A Discord message link in a lead Dori's post: the owner's request it acts on (one hop, never a chain).
-MESSAGE_LINK = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|[0-9]{1,20})/"
-                          r"(?P<channel>[0-9]{1,20})/(?P<message>[0-9]{1,20})")
+MESSAGE_LINK = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:@me|[0-9]{17,20})/"
+                          r"(?P<channel>[0-9]{17,20})/(?P<message>[0-9]{17,20})(?![0-9A-Za-z])")
 COMPONENTS_V2 = 1 << 15
 CARD_TEXT_MAX = 4000  # Discord's card text limit; longer text is no card and is never matched
 
@@ -113,7 +113,9 @@ def verify_owner_origin(
     elif card_answers and _card_answered(message, channel_id, message_id, token, fetch, any_bot=any_card_bot,
                                          trusted=card_bots):
         when = sent
-    elif isinstance(author, dict) and str(author.get("id")) in lead_bots:
+    elif (isinstance(author, dict) and str(author.get("id")) in lead_bots
+          and (kakao_relay is None or str(author.get("id")) != kakao_relay.bot_id)):
+        # The kakao relay bot is never read as a lead, so its attestation is always checked (review of #294).
         # A lead Dori's own post linking the owner's request (owner 2026-12-09 "불필요한 제약 걸지마"): the linked
         # message is checked as the origin itself, by every rule here, with no second hop.
         return _linked_origin(message, channel_id, message_id, owner_id, token, now=moment, fetch=fetch,

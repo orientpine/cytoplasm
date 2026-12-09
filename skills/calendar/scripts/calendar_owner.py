@@ -13,6 +13,9 @@ import calendar_output
 import calendar_preflight
 from calendar_confirm_input import DraftRecord
 
+#: The gate's coordinate-less owner-account write (owner Q850, 2026-12-09): the only non-numeric origin accepted.
+OWNER_POLICY = ("owner-policy", "Q850-owner-account-write")
+
 
 def _outside_attendees(draft: DraftRecord) -> bool:
     """Compare frozen invite addresses to the authenticated owner's primary calendar."""
@@ -49,7 +52,8 @@ def create(draft: DraftRecord) -> int:
     """Execute a solo command once; only verified success emits the ledger marker."""
     channel = str(draft.get("origin_channel_id") or "")
     message = str(draft.get("origin_message_id") or "")
-    if not channel.isdecimal() or not message.isdecimal():
+    policy = (channel, message) == OWNER_POLICY
+    if not policy and (not channel.isdecimal() or not message.isdecimal()):
         raise calendar_gate.GateError("소유자 명령의 지시 채널·메시지 id가 필요합니다", 2)
     if _outside_attendees(draft):
         calendar_gate.persist_draft(draft)
@@ -58,7 +62,7 @@ def create(draft: DraftRecord) -> int:
             print(f"CARD-POSTED draft={draft['id']}")
         return result
     approval = calendar_gate.Approval(
-        ref=f"owner-command:{channel}:{message}",
+        ref=f"owner-command:zzangdori:{message}" if policy else f"owner-command:{channel}:{message}",
         method="owner_command", owner=calendar_confirm.owner_id(),
     )
     # Never expose an uncarded pending draft to the orphan-card watcher while a
