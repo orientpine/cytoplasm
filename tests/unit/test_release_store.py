@@ -19,6 +19,10 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pytest
+
+from automation import release_store
+
 _REPO = Path(__file__).resolve().parents[2]
 _STORE = _REPO / "automation" / "release_store.py"
 _SHA = "a" * 40
@@ -90,6 +94,46 @@ def _committed_fixture(root: Path, content: str = "committed\n") -> tuple[Path, 
         capture_output=True, text=True, check=True,
     ).stdout.strip()
     return mirror, sha
+
+
+@pytest.mark.parametrize(
+    ("args", "operation"),
+    (
+        (("install", "--sha", _SHA), "_install"),
+        (("current", "--verify", _SHA), "_verify_current"),
+        (("rollback", "--failed-sha", _OTHER_SHA, "--sha", _SHA), "rollback_current"),
+    ),
+)
+def test_root_refuses_nonconfigured_store_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], operation: str,
+) -> None:
+    def no_dispatch(*_args: Path | str | bytes, **_kwargs: Path | str | None) -> None:
+        pytest.fail("nonconfigured store reached command dispatch")
+
+    monkeypatch.setattr(release_store.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release_store, "_configured_store_root", lambda: tmp_path / "configured")
+    monkeypatch.setattr(release_store, operation, no_dispatch)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(sys, "argv", [str(_STORE), *args, "--store-root", str(tmp_path / "other")])
+
+    with pytest.raises(release_store.ReleaseStoreError, match="--store-root"):
+        release_store.main()
+
+
+def test_root_installs_into_configured_store_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror, sha = _committed_fixture(tmp_path)
+    store = tmp_path / "configured"
+    monkeypatch.setattr(release_store.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release_store, "_configured_store_root", lambda: store)
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO(_tar_gz({"seed.txt": "committed\n"}))),
+    )
+    monkeypatch.setattr(sys, "argv", [str(_STORE), "install", "--sha", sha, "--git-root", str(mirror)])
+
+    assert release_store.main() == 0
+    assert (store / "autophagy-agent-current").resolve() == store / "autophagy-agent-releases" / sha
 
 
 # 2.1 install creates an immutable release and flips current -----------------

@@ -250,11 +250,6 @@ def _configured_store_root() -> Path:
     return load_node_config().service_root
 
 
-def _require_root_for_default_store(store_root: Path) -> None:
-    if store_root == _configured_store_root() and os.geteuid() != 0:
-        raise ReleaseStoreError("privileged release install must run as root")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(prog="release-store")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -270,16 +265,25 @@ def main() -> int:
     _ = rollback.add_argument("--sha", required=True)
     _ = rollback.add_argument("--store-root", type=Path)
     args = cast(_CliArgs, cast(object, parser.parse_args()))
-    store_root = args.store_root if args.store_root is not None else _configured_store_root()
+    is_root = os.geteuid() == 0
+    # An explicit non-root read-only lookup does not need node configuration.
+    if args.command == "current" and not is_root and args.store_root is not None:
+        store_root = args.store_root
+        configured_store = None
+    else:
+        configured_store = _configured_store_root()
+        store_root = args.store_root if args.store_root is not None else configured_store
+    if is_root and store_root != configured_store:
+        raise ReleaseStoreError("root may only use --store-root matching the configured service root")
+    if args.command != "current" and not is_root and store_root == configured_store:
+        raise ReleaseStoreError("privileged release install must run as root")
     if args.command == "install":
-        _require_root_for_default_store(store_root)
-        if store_root == _configured_store_root() and args.git_root is None:
+        if store_root == configured_store and args.git_root is None:
             raise ReleaseStoreError("privileged release install requires --git-root")
         release = _install(args.sha, store_root, sys.stdin.buffer.read(), git_root=args.git_root)
         print(f"RELEASE-STORE-OK installed={release} current->{args.sha}")
         return 0
     if args.command == "rollback":
-        _require_root_for_default_store(store_root)
         release = rollback_current(store_root, failed_sha=args.failed_sha, prior_sha=args.sha)
         print(f"RELEASE-STORE-OK rolled-back={release}")
         return 0
