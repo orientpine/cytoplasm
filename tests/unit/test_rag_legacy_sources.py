@@ -92,6 +92,7 @@ def test_existing_discord_config_goes_quiet_and_keeps_indexed_team_chat(tmp_path
     pending, _ = run_pipeline(config, {"wiki", "notes", "meetings", "discord"}, client=_Client())
 
     assert pending == 0
+    assert json.loads(config.health_path.read_text())["skipped"] == {}
     kept = statefile.load_state(config.state_path)
     assert "team:1-2" in kept["documents"]
     assert kept["cursors"] == {"discord:team": "2"}
@@ -122,3 +123,25 @@ def test_disabled_agents_log_is_neither_resolved_nor_fetched(tmp_path, monkeypat
     assert present == {}
     assert any("/channels/team-id/messages" in path for path in requests)
     assert state["sources"]["old-conversation"]["point_ids"] == ["point"]
+
+
+def test_disabled_team_is_neither_resolved_nor_fetched(tmp_path, monkeypatch):
+    from tests.unit.test_rag_ingest_discord_identity import _config
+
+    config = _config(tmp_path)
+    config = replace(config, discord=replace(config.discord, team_channel=""))
+    requests = []
+
+    def request(path, _token, _log):
+        requests.append(path)
+        if path.startswith("/guilds/"):
+            return [{"id": "log-id", "name": "agents-log"}]
+        if path == "/users/@me":
+            return {"id": "self"}
+        return []
+
+    monkeypatch.setattr(discord_team, "_request", request)
+    docs, _ = collect_documents(config, {}, set(), {"discord"}, [], [], {})
+    assert docs == []
+    assert any("/channels/log-id/messages" in path for path in requests)
+    assert not any("team" in path for path in requests)
