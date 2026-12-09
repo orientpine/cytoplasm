@@ -289,6 +289,14 @@ def _cron_env(f: Facts) -> Verdict:
     return Verdict(*cron_env.judge(f.cron_env))
 
 
+def _release_receipt(f: Facts) -> Verdict:
+    if f.release_receipt_openssl is None:
+        return _ok("해당 없음 — interop 에 gate_receipt_public_key 가 없다(릴리스 묻는 카드를 쓰지 않는다)")
+    if f.release_receipt_openssl:
+        return _fail(f"릴리스 묻는 카드의 게이트 수신표를 확인할 수 없다 — {f.release_receipt_openssl}")
+    return _ok("/usr/bin/openssl 이 Ed25519(-rawin) 서명을 확인한다")
+
+
 _BOTH: Final[frozenset[Role]] = frozenset(("agent", "peer"))
 _AGENT: Final[frozenset[Role]] = frozenset(("agent",))
 
@@ -316,6 +324,8 @@ CAPABILITIES: Final = (
                "승인 리액션 처리·리마인더·일일 보고 등 백그라운드 작업", _cron),
     Capability("cron-required-env", "정기 작업 필수 설정값", _BOTH, "",
                "그 값을 요구하는 정기 작업(예: 일일 지출 보고)", _cron_env),
+    Capability("release-card-receipt", "릴리스 묻는 카드 수신표 확인(OpenSSL 3)", _AGENT, "",
+               "형이 카드로 시킨 릴리스(release.sh --owner-command <카드 링크>)", _release_receipt),
 )
 
 

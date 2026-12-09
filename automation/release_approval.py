@@ -386,9 +386,11 @@ def cmd_command(args: argparse.Namespace) -> int:
             receipt=receipt if isinstance(receipt, dict) else None,
             receipt_key=release_command.receipt_key(skill_gate.INTEROP_CONFIG),
         )
-        # Before any supersede: a second release-ask card for this HEAD must not retire the record of the first.
+        # Before any supersede, read only: a message used for another HEAD, or a second release-ask card for this HEAD,
+        # must not retire the live record. The claims themselves are written next to the record, under the lease.
+        release_command.check_claim(skill_gate.GATE_DIR, link.message_id, spec.head_sha)
         if basis["owner_command_kind"] == "card":
-            release_command.claim_card_head(skill_gate.GATE_DIR, spec.head_sha, link.message_id)
+            release_command.check_card_head(skill_gate.GATE_DIR, spec.head_sha, link.message_id)
     except (release_command.CommandRefused, ApprovalSurfaceError, OSError) as error:
         print(f"RELEASE-COMMAND-REFUSED: {error}", file=sys.stderr)
         return 4
@@ -405,10 +407,19 @@ def cmd_command(args: argparse.Namespace) -> int:
         else:
             try:
                 release_command.claim(skill_gate.GATE_DIR, link.message_id, spec.head_sha)
+                if basis["owner_command_kind"] == "card":
+                    release_command.check_card_head(skill_gate.GATE_DIR, spec.head_sha, link.message_id)
             except release_command.CommandRefused as error:
                 print(f"RELEASE-COMMAND-REFUSED: {error}", file=sys.stderr)
                 return 4
             release_command.write_record(record_path, release_command.new_record(spec, link, basis))
+        if basis["owner_command_kind"] == "card":
+            # After the record, so an interrupted run leaves no claim; a resume of the same card writes it again.
+            try:
+                release_command.claim_card_head(skill_gate.GATE_DIR, spec.head_sha, link.message_id)
+            except release_command.CommandRefused as error:
+                print(f"RELEASE-COMMAND-REFUSED: {error}", file=sys.stderr)
+                return 4
     print(f"RELEASE-COMMAND: {spec.version} at {spec.head_sha[:12]} by the owner message {basis['owner_command_url']}",
           file=sys.stderr)
     print(json.dumps({"message_id": link.message_id}))

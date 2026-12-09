@@ -107,12 +107,16 @@ _GATE_BOT = "1500000000000000006"
 
 
 def _keys(tmp_path: Path, name: str = "gate") -> tuple[Path, str]:
-    """An Ed25519 key pair as the gate holds it: (private PEM path, public PEM text)."""
+    """An Ed25519 key pair as the gate holds it: (private PEM path, public PEM text), made by the verifying binary."""
+    unsupported = release_command.openssl_ed25519_error()
+    if unsupported:
+        pytest.fail(f"release card receipts need OpenSSL 3 at {release_command.OPENSSL}: {unsupported}")
     private = tmp_path / f"{name}-receipt-key.pem"
     if not private.exists():
-        _ = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True,
-                           capture_output=True)
-    public = subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout"], check=True, capture_output=True, text=True)
+        _ = subprocess.run([release_command.OPENSSL, "genpkey", "-algorithm", "ed25519", "-out", str(private)],
+                           check=True, capture_output=True)
+    public = subprocess.run([release_command.OPENSSL, "pkey", "-in", str(private), "-pubout"], check=True,
+                            capture_output=True, text=True)
     return private, public.stdout
 
 
@@ -139,7 +143,7 @@ def _receipt(message: dict[str, object], tmp_path: Path, *, key: str = "gate", p
     text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     source = tmp_path / "receipt-to-sign"
     _ = source.write_text(text, encoding="ascii")
-    signed = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(_keys(tmp_path, key)[0]),
+    signed = subprocess.run([release_command.OPENSSL, "pkeyutl", "-sign", "-rawin", "-inkey", str(_keys(tmp_path, key)[0]),
                              "-in", str(source)], check=True, capture_output=True).stdout
     return {"receipt": text, "signature": base64.b64encode(signed).decode()}
 
@@ -343,6 +347,60 @@ def test_one_release_head_takes_one_release_ask_card(tmp_path: Path, monkeypatch
     assert _authorize() == 0
 
 
+def test_a_reused_card_leaves_the_new_head_free_for_a_fresh_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review of #298 @d5967c71: a refused run must not lock the HEAD against every later card.
+    used = _release_card(seconds_ago=90)
+    discord = FakeDiscord(used)
+    gate_dir = _gate(tmp_path, monkeypatch, discord)
+    assert _command(_plan(tmp_path, used, receipt=_receipt(used, tmp_path))) == 0
+
+    assert _command(_plan(tmp_path, used, head="b" * 40, receipt=_receipt(used, tmp_path))) == 4
+    assert not (gate_dir / "release-commands/card-heads" / ("b" * 40)).exists()
+    assert _record(gate_dir)["head_sha"] == "a" * 40  # the refusal retired nothing
+
+    fresh = _release_card(seconds_ago=30)
+    discord.message = fresh
+    assert _command(_plan(tmp_path, fresh, head="b" * 40, receipt=_receipt(fresh, tmp_path))) == 0
+    assert (gate_dir / "release-commands/card-heads" / ("b" * 40)).read_text(encoding="utf-8").strip() == fresh["id"]
+
+
+def test_a_run_that_dies_before_the_record_leaves_no_card_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _release_card(seconds_ago=90)
+    discord = FakeDiscord(first)
+    gate_dir = _gate(tmp_path, monkeypatch, discord)
+
+    def die(path: Path, record: object) -> None:
+        raise OSError("disk full")
+    with monkeypatch.context() as patch:
+        patch.setattr(release_command, "write_record", die)
+        with pytest.raises(OSError, match="disk full"):
+            _ = _command(_plan(tmp_path, first, receipt=_receipt(first, tmp_path)))
+    assert not (gate_dir / "release-commands/card-heads").exists()
+    assert not (gate_dir / "pending/release.json").exists()
+
+    fresh = _release_card(seconds_ago=30)
+    discord.message = fresh
+    assert _command(_plan(tmp_path, fresh, receipt=_receipt(fresh, tmp_path))) == 0
+    assert _authorize() == 0
+
+
+def test_openssl_without_ed25519_rawin_is_named_not_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert release_command.openssl_ed25519_error() == ""
+    monkeypatch.setattr(release_command, "OPENSSL", "/nonexistent/openssl")
+    assert "/nonexistent/openssl could not run" in release_command.openssl_ed25519_error()
+    assert not release_command.signature_valid(b"x", b"y" * 64, "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n")
+
+
+@pytest.mark.parametrize(("probe", "status"), [(None, "PASS"), ("", "PASS"), ("no -rawin", "FAIL")])
+def test_doctor_judges_whether_card_receipts_can_be_checked(probe: str | None, status: str) -> None:
+    from automation.doctor.capabilities import CAPABILITIES
+
+    judge = next(capability.judge for capability in CAPABILITIES if capability.key == "release-card-receipt")
+    facts = type("F", (), {"release_receipt_openssl": probe})()
+    verdict = judge(facts)
+    assert (verdict.status.name, (probe or "") in verdict.detail) == (status, True)
+
+
 def test_a_gate_fold_answer_is_one_line() -> None:
     from automation.owner_origin import card_answer
 
@@ -362,8 +420,8 @@ def test_a_missing_or_malformed_card_bot_list_is_empty(tmp_path: Path, config: s
     assert bot_ids(path, "card_bot_ids") == frozenset()
 
 
-@pytest.mark.parametrize("change", ["card-edited", "receipt-edited", "receipt-of-another-press", "key-changed",
-                                    "head-claim-gone"])
+@pytest.mark.parametrize("change", ["card-edited", "receipt-edited", "receipt-of-another-press",
+                                    "receipt-of-another-server", "key-changed", "head-claim-gone"])
 def test_a_card_record_that_no_longer_verifies_is_not_an_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
@@ -381,6 +439,12 @@ def test_a_card_record_that_no_longer_verifies_is_not_an_approval(
     elif change == "receipt-of-another-press":  # signed by the gate, but someone else's later press
         record = _record(gate_dir)
         other = _receipt(discord.message, tmp_path, presser="1" * 19, meaning="later", index=1)
+        record["owner_command_card_receipt"], record["owner_command_card_receipt_signature"] = (
+            other["receipt"], other["signature"])
+        _ = (gate_dir / "pending/release.json").write_text(json.dumps(record), encoding="utf-8")
+    elif change == "receipt-of-another-server":  # signed by the gate for the same card id in another server
+        record = _record(gate_dir)
+        other = _receipt(discord.message, tmp_path, guild="1" * 19)
         record["owner_command_card_receipt"], record["owner_command_card_receipt_signature"] = (
             other["receipt"], other["signature"])
         _ = (gate_dir / "pending/release.json").write_text(json.dumps(record), encoding="utf-8")

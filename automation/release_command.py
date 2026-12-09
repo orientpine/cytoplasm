@@ -89,7 +89,10 @@ def receipt_key(config: Path) -> str:
 
 
 def signature_valid(data: bytes, signature: bytes, public_key: str) -> bool:
-    """Whether ``signature`` is the Ed25519 signature of ``data`` by ``public_key`` (openssl; any failure is no)."""
+    """Whether ``signature`` is the Ed25519 signature of ``data`` by ``public_key`` (``OPENSSL`` exit 0; any failure is no).
+
+    Needs OpenSSL 3 or newer at ``OPENSSL`` (Ed25519 ``pkeyutl -rawin``); ``openssl_ed25519_error`` says whether it has it.
+    """
     if len(signature) != 64 or not _PUBLIC_KEY.fullmatch(public_key):
         return False
     with tempfile.TemporaryDirectory(prefix="release-receipt-") as scratch:
@@ -103,7 +106,27 @@ def signature_valid(data: bytes, signature: bytes, public_key: str) -> bool:
                  "-sigfile", str(signed)], capture_output=True, timeout=10, check=False)
         except (OSError, subprocess.SubprocessError):
             return False
-    return result.returncode == 0 and b"Signature Verified Successfully" in result.stdout
+    return result.returncode == 0
+
+
+def openssl_ed25519_error() -> str:
+    """Empty when ``OPENSSL`` makes, signs and verifies an Ed25519 key with ``-rawin``; else why not (doctor, tests)."""
+    with tempfile.TemporaryDirectory(prefix="release-receipt-probe-") as scratch:
+        key, message, signed = (Path(scratch) / name for name in ("key.pem", "message", "signature"))
+        _ = message.write_bytes(b"release-receipt-probe")
+        steps = (["genpkey", "-algorithm", "ed25519", "-out", str(key)],
+                 ["pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(message), "-out", str(signed)])
+        try:
+            for step in steps:
+                if subprocess.run([OPENSSL, *step], capture_output=True, timeout=10, check=False).returncode:
+                    return f"{OPENSSL} cannot {step[0]} an Ed25519 key with -rawin (OpenSSL 3 or newer is needed)"
+            public = subprocess.run([OPENSSL, "pkey", "-in", str(key), "-pubout"], capture_output=True, text=True,
+                                    timeout=10, check=False).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"{OPENSSL} could not run ({type(error).__name__})"
+        if not signature_valid(message.read_bytes(), signed.read_bytes(), public):
+            return f"{OPENSSL} does not verify its own Ed25519 signature with -rawin"
+    return ""
 
 
 def gate_receipt(receipt: object, signature: object, public_key: str) -> GateReceipt:
@@ -323,8 +346,31 @@ def _head_card(gate_dir: Path, head: str) -> Path:
     return gate_dir / _COMMANDS_DIRNAME / "card-heads" / head
 
 
+def check_card_head(gate_dir: Path, head: str, message_id: str) -> None:
+    """Read only: refuse when ``head`` already took another release-ask card (see ``claim_card_head``)."""
+    try:
+        used = _head_card(gate_dir, head).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    if used != message_id:
+        raise CommandRefused(f"{head[:12]} already has the release-ask card {used}")
+
+
+def check_claim(gate_dir: Path, message_id: str, head: str) -> None:
+    """Read only: refuse when the owner message already authorized another HEAD (see ``claim``)."""
+    try:
+        used = _ledger(gate_dir, message_id).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    if used != head:
+        raise CommandRefused(f"owner command was already used for {used[:12]}")
+
+
 def claim_card_head(gate_dir: Path, head: str, message_id: str) -> None:
-    """One release-ask card per release HEAD: a second card for the same HEAD is refused; the same card resumes."""
+    """One release-ask card per release HEAD: a second card for the same HEAD is refused; the same card resumes.
+
+    Written only next to the record it guards (inside the release lease), so a refused or interrupted run leaves no
+    claim that would lock the HEAD against every later card."""
     path = _head_card(gate_dir, head)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -437,8 +483,9 @@ def probe(
             claimed = _head_card(gate_dir, spec.head_sha).read_text(encoding="utf-8").strip()
         except (CommandRefused, OSError):
             return Probe.BINDING_MISMATCH
-        if ((found.card, found.channel, found.app, found.presser, found.meaning, claimed)
-                != (message_id, channel_id, str(author.get("id")), owner_id, "go", message_id)):
+        if ((found.card, found.channel, found.guild, found.app, found.presser, found.meaning, claimed)
+                != (message_id, channel_id, record.get("owner_command_guild_id", ""), str(author.get("id")), owner_id,
+                    "go", message_id)):
             return Probe.BINDING_MISMATCH
     elif str(author.get("id")) != owner_id or author.get("bot"):
         return Probe.BINDING_MISMATCH

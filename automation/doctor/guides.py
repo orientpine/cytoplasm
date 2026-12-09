@@ -79,6 +79,10 @@ _STEPS: Final[Mapping[str, tuple[str, ...]]] = {
         "주 모델 변경 뒤 건너뜀(drift_skip)이면 모델을 고정하지 말고 같은 정의로 다시 만든다: configs/routing-policy.md 「Changing the main model」",
         "고치면 다음 실행에서 통과로 바뀌고, doctor 알람이 해결을 알린다",
     ),
+    "release-card-receipt": (
+        "노드의 /usr/bin/openssl 을 OpenSSL 3 이상으로 둔다(Ubuntu 22.04 이상 기본) — openssl version 으로 확인한다",
+        "그전까지 카드로 시킨 릴리스는 모두 거부된다(형 본인 글·음성 릴리스는 그대로)",
+    ),
     "cron-required-env": (
         "빠진 이름마다 {home}/.hermes/.env(0600, 소유자 {account}) 에 <이름>=<값> 한 줄을 둔다 — 값은 소유자가 정하고 채팅에 붙여넣지 않는다",
         "Hermes 가 no-agent 작업 직전에 그 파일을 다시 읽으므로 게이트웨이 재시동은 필요 없다",

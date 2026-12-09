@@ -110,6 +110,9 @@ class Facts:
     legacy_services: tuple[tuple[str, str], ...] = ()
     job_checks: tuple[JobCheck, ...] = ()
     google_gate: bool = False
+    #: None: no ``gate_receipt_public_key`` in interop (no card releases here); "": /usr/bin/openssl verifies Ed25519
+    #: release-ask receipts; else why it cannot (``release_command.openssl_ed25519_error``).
+    release_receipt_openssl: str | None = None
 
 
 def mask(text: str) -> str:
@@ -389,6 +392,12 @@ def gather(
     gws_files = frozenset(name for name in GWS_FILES if (home / ".config" / "gws" / name).is_file())
     google_gate = google_gate_enabled(home)
     interop_path = hermes_dir / "interop" / "config.json"
+    interop_keys = _interop(interop_path)
+    receipt_openssl = None
+    if role == "agent" and "gate_receipt_public_key" in (interop_keys or ()):
+        from automation.release_command import openssl_ed25519_error
+
+        receipt_openssl = openssl_ed25519_error()
     from automation.notice_bot import read_override, resolve_token
 
     sender = read_override(home)
@@ -441,7 +450,8 @@ def gather(
         secret_names=names,
         drive_publish=(secrets or {}).get(DRIVE_KEY, "") == "1",
         paths=paths,
-        interop=_interop(interop_path),
+        interop=interop_keys,
+        release_receipt_openssl=receipt_openssl,
         gws_installed=gws_binary is not None,
         gws_files=gws_files,
         google_gate=google_gate,

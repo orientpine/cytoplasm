@@ -92,7 +92,7 @@ def test_a_fully_connected_agent_passes_every_check(tmp_path: Path) -> None:
     findings = evaluate(_facts(_connected_home(tmp_path)))
 
     assert {f.key: str(f.status) for f in findings if f.status is not Status.PASS} == {}
-    assert len(findings) == 10
+    assert len(findings) == 11
     assert all(f.steps == () for f in findings)
 
 
