@@ -112,14 +112,19 @@ def _download(url: str) -> bytes:
 def verify(
     url: str, *, owner_id: str, guild_id: str, token: str, transcript: str | None,
     fetch: Fetch, download: Download | None = None, now: float | None = None,
+    card_bots: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     """Check the linked owner message and return the basis fields the record keeps.
 
     A voice message has no text, so its words come from the receiver's transcript of it
     (the inbox row the caller looked up); the record then keeps the audio and transcript
     digests so the words that authorized the release can be traced to that recording.
+
+    A card counts when its question asks for the release and the owner's tap picked one of the card's own options
+    (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"; Q849's picked option "…바로 내" has no release
+    word). ``card_bots`` (the ZzangDori and dori-gate bots) may also carry the dori-gate's fold.
     """
-    from automation.owner_origin import CARD_ANSWER, OriginRefused, card_text, verify_owner_origin
+    from automation.owner_origin import OriginRefused, card_answer, card_text, verify_owner_origin
 
     link = parse_link(url)
     if link.guild_id != guild_id:
@@ -134,7 +139,7 @@ def verify(
     try:
         origin = verify_owner_origin(
             link.channel_id, link.message_id, owner_id, token, now=now, fetch=cached,
-            card_answers=True, any_card_bot=True,
+            card_answers=True, any_card_bot=True, card_bots=card_bots,
         )
     except OriginRefused as error:
         raise CommandRefused(str(error)) from None
@@ -151,12 +156,12 @@ def verify(
     }
     author = message.get("author")
     card = card_text(message) if isinstance(author, dict) and author.get("bot") is True else None
-    answered = CARD_ANSWER.fullmatch(card) if card is not None else None
     if card is not None:
-        if answered is None:  # verify_owner_origin took it as a folded card, so this does not happen
+        picked = card_answer(card, gate_fold=str(author["id"]) in card_bots)
+        if picked is None:  # verify_owner_origin took it as a folded card, so this does not happen
             raise CommandRefused("owner card answer could not be read")
-        words = answered["question"]
-        if KEYWORD.search(answered["answer"]) is None or DEFER.search(answered["answer"]) is not None:
+        words, answer = picked
+        if DEFER.search(answer) is not None:
             raise CommandRefused("owner card answer does not ask for a release or a deploy")
         fields |= {
             "owner_command_kind": "card",

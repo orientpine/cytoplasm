@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from automation import (
+    owner_origin,
     release_abandon,
     release_command,
     release_notes,
@@ -380,6 +381,7 @@ def cmd_command(args: argparse.Namespace) -> int:
             token=skill_gate._token(),  # noqa: SLF001
             transcript=transcript if isinstance(transcript, str) else None,
             fetch=lambda path: skill_gate._api("GET", path),  # noqa: SLF001
+            card_bots=owner_origin.bot_ids(skill_gate.INTEROP_CONFIG, "card_bot_ids"),
         )
     except (release_command.CommandRefused, ApprovalSurfaceError, OSError) as error:
         print(f"RELEASE-COMMAND-REFUSED: {error}", file=sys.stderr)

@@ -16,6 +16,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -31,6 +32,10 @@ ORIGIN_MAX_AGE_S = 24 * 3600
 CARD_ANSWER = re.compile(r"(?:✅|\[[^\]\n]+\]) \*\*Q[1-9][0-9]*\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>(?s:.+?))\*\*\n"
                          r"-# (?P<by>[^\n·]+?) · [^\n]+")
 CARD_ANSWER_WORDS = frozenset({"button", "버튼"})
+# The dori-gate's own question card (/_gate/ask) folds without a by-line, "✅ **Q<n>** <question>\n→ **<i>. <answer>**",
+# and the gate folds it only for the owner's own button press. Read only from a bot listed in the interop config's
+# ``card_bot_ids`` (owner 2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어").
+GATE_CARD_ANSWER = re.compile(r"✅ \*\*Q[1-9][0-9]*\*\* (?P<question>(?s:.+?))\n→ \*\*(?P<answer>[1-9][0-9]*\. (?s:.+?))\*\*")
 COMPONENTS_V2 = 1 << 15
 CARD_TEXT_MAX = 4000  # Discord's card text limit; longer text is no card and is never matched
 
@@ -66,7 +71,7 @@ def _discord_get(path: str, token: str) -> dict:
 def verify_owner_origin(
     channel_id: str, message_id: str, owner_id: str, token: str, *,
     now: float | None = None, fetch: Fetch = _discord_get, card_answers: bool = False, any_card_bot: bool = False,
-    kakao_relay: KakaoRelay | None = None, attest: Attest | None = None,
+    card_bots: frozenset[str] = frozenset(), kakao_relay: KakaoRelay | None = None, attest: Attest | None = None,
 ) -> Origin:
     """The origin must be the owner's own (non-bot) message from the last 24 hours.
 
@@ -74,6 +79,8 @@ def verify_owner_origin(
     see ``_card_answered``. Its 24 hours run from the card's posting (the message id's time), which no later edit of
     the bot's own message can move, as on the egress gate (fork #370). With ``any_card_bot`` (the release) the card may
     be any bot's own post, not only this node bot's: the release card is asked by the Dori that cuts the release.
+    ``card_bots`` (with ``card_answers``) are bots whose cards count like this node bot's and may also carry the
+    dori-gate's by-line-less fold (the ZzangDori bot, the dori-gate bot).
     ``kakao_relay`` opts YooDori into authenticated watcher attestations for an OkDori relay; release callers
     never pass it. Only reference coordinates and their oldest timestamp are returned, never Kakao text.
     """
@@ -93,7 +100,8 @@ def verify_owner_origin(
     if (isinstance(author, dict) and str(author.get("id")) == owner_id
             and not author.get("bot") and str(message.get("id")) == message_id):
         when = sent
-    elif card_answers and _card_answered(message, channel_id, message_id, token, fetch, any_bot=any_card_bot):
+    elif card_answers and _card_answered(message, channel_id, message_id, token, fetch, any_bot=any_card_bot,
+                                         trusted=card_bots):
         when = sent
     elif kakao_relay is not None:
         from automation.owner_kakao import KakaoRefused, socket_attestation, verify_references
@@ -132,8 +140,34 @@ def card_text(message: dict) -> str | None:
     return str(inner[0].get("content", ""))
 
 
+def card_answer(content: str, *, gate_fold: bool = False) -> tuple[str, str] | None:
+    """(question, answer) of a card the owner's tap folded: the fork's button by-line, or (``gate_fold``) the
+    dori-gate's fold; None for anything else (an open card, a typed answer, an empty answer, an over-long text)."""
+    if len(content) > CARD_TEXT_MAX:
+        return None
+    answered = CARD_ANSWER.fullmatch(content)
+    if answered is not None and answered["by"].casefold() not in CARD_ANSWER_WORDS:
+        return None
+    if answered is None and gate_fold:
+        answered = GATE_CARD_ANSWER.fullmatch(content)
+    if answered is None or not answered["answer"].strip():
+        return None
+    return answered["question"], answered["answer"]
+
+
+def bot_ids(config: Path, key: str) -> frozenset[str]:
+    """A list of Discord bot ids in an interop config; missing or malformed is none (opt-in)."""
+    try:
+        value = json.loads(config.read_text(encoding="utf-8")).get(key)
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+    if not isinstance(value, list) or not all(isinstance(v, str) and _DIGITS.fullmatch(v) for v in value):
+        return frozenset()
+    return frozenset(value)
+
+
 def _card_answered(message: dict, channel_id: str, message_id: str, token: str, fetch: Fetch, *,
-                   any_bot: bool = False) -> bool:
+                   any_bot: bool = False, trusted: frozenset[str] = frozenset()) -> bool:
     """Whether the message at these coordinates is a question card the owner's tap folded into a button answer.
 
     The message must be this node bot's own post (``/users/@me``; the node's notice bot is YooDori's, which posts
@@ -143,6 +177,7 @@ def _card_answered(message: dict, channel_id: str, message_id: str, token: str, 
     YooDori refuses any hand-made answered card (card-answer-forged) but the tap's own UPDATE_MESSAGE callback.
     With ``any_bot`` the card may be another bot's: no egress gate stands in front of that bot, so the fold is trusted
     as far as Discord shows it (a bot's own non-webhook post, folded by its edit), not past what its token could write.
+    A bot in ``trusted`` counts like this node's own bot and may carry the dori-gate's fold (``card_answer``).
     """
     author = message.get("author")
     content = card_text(message)
@@ -150,12 +185,11 @@ def _card_answered(message: dict, channel_id: str, message_id: str, token: str, 
             or message.get("webhook_id") or not isinstance(author, dict) or author.get("bot") is not True
             or content is None):
         return False
-    answered = CARD_ANSWER.fullmatch(content) if len(content) <= CARD_TEXT_MAX else None
+    listed = str(author.get("id")) in trusted
     # The edit only shows the card was folded; its time is not the clock (any later edit would move it).
-    if not answered or not answered["answer"].strip() or answered["by"].casefold() not in CARD_ANSWER_WORDS \
-            or _epoch(message.get("edited_timestamp")) is None:
+    if card_answer(content, gate_fold=listed) is None or _epoch(message.get("edited_timestamp")) is None:
         return False
-    if any_bot:
+    if any_bot or listed:
         return True
     try:
         me = fetch("/users/@me", token)
