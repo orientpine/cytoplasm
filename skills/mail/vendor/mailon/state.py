@@ -138,6 +138,13 @@ class StateDB:
             )
             c.commit()
 
+    def delete_message(self, uid: str) -> None:
+        """Forget one message and its attachment rows (a draft no longer in the drafts box); files stay on disk."""
+        with self._conn() as c:
+            c.execute("DELETE FROM attachments WHERE uid = ?", (uid,))
+            c.execute("DELETE FROM messages WHERE uid = ?", (uid,))
+            c.commit()
+
     def existing_uids(self, folder: str = "inbox") -> set[str]:
         with self._conn() as c:
             rows = c.execute(

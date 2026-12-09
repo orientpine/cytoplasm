@@ -175,8 +175,9 @@ _NOTE_SHELL = re.compile(r"[;&|`$<>\\(){}*?!'\"]")
 USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [query...], mail-list <n 1-{LIST_MAX}> [--drafts]\n"
          "  (--drafts: the institutional drafts box, read-only; collect it with mail-sync --drafts),\n"
          "mail-get <uid> [--body], recall <question...>, status.\n"
-         f"Institutional mail search: mail-search <words...> [--limit n 1-{LIST_MAX}, default 20] (every folder,\n"
-         "  subject/sender/saved body, all words must match, newest first; read-only).\n"
+         f"Institutional mail search: mail-search <words...> [--limit n 1-{LIST_MAX}, default 20] [--drafts] (every\n"
+         "  folder but the drafts box, or --drafts for the drafts box only; subject/sender/saved body, all words must\n"
+         "  match, newest first; read-only).\n"
          "Institutional mail address by name: mail-resolve <name> (webmail autocomplete, read-only).\n"
          f"Gmail reads: gmail-list <n 1-{LIST_MAX}> [query...], gmail-list <n 1-{LIST_MAX}> --ids (ids only),\n"
          "  gmail-get <hex id> [--body].\n"
@@ -861,13 +862,14 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
             raise Refused("mail-get needs <uid> [--body]")
         return name, [py, str(LIVE / "mail/scripts/mail_wrapper.py"), "get", *args], HOME
     if name == "mail-search":
-        limit = "20"
+        limit, drafts = "20", bool(args) and args[-1] == "--drafts"
+        args = args[:-1] if drafts else args
         if len(args) >= 2 and args[-2] == "--limit":
             limit, args = _int(args[-1], 1, LIST_MAX), args[:-2]
         if not args or any(word.startswith("-") for word in args):
-            raise Refused("mail-search needs <query...> [--limit n]")
+            raise Refused("mail-search needs <query...> [--limit n] [--drafts]")
         return name, [py, str(LIVE / "mail/scripts/mail_wrapper.py"), "search", "--limit", limit,
-                      "--query", _text(args, 200)], HOME
+                      "--query", _text(args, 200), *(["--drafts"] if drafts else [])], HOME
     if name == "mail-resolve":
         if len(args) != 1 or args[0].startswith("-"):
             raise Refused("mail-resolve needs exactly one <name>")

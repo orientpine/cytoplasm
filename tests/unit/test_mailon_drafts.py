@@ -11,6 +11,7 @@ import importlib
 import json
 import sqlite3
 from pathlib import Path
+from urllib.parse import parse_qs
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ from automation.yoodori_gate import yoodori_read_gate as gate
 from tests.unit.test_mailon_user_folders import (
     DRAFTS, INBOX, PROJECT, SENT, _LIVE_TREE, FakeMailOn, _messages, _parser as _parser, _row,
 )
-from tests.unit.test_mailon_user_folders import InboxScraper, StateDB, mailon_main
+from tests.unit.test_mailon_user_folders import _BODY, InboxScraper, StateDB, _sync, mailon_main
 
 from mailon import folders  # noqa: E402
 
@@ -139,3 +140,106 @@ def test_the_gate_reads_and_collects_the_drafts_box() -> None:
             gate.build(words)
     with pytest.raises(gate.Refused):
         gate.build_job(["mail-sync", "--drafts", "--all-folders"])
+
+
+class _LiveDrafts(FakeMailOn):
+    """The webmail as the drafts box behaves: a mail's view shows its current subject; a folder can refuse a page."""
+
+    refused: str = ""
+
+    def eval_js(self, script: str) -> str:
+        if "/mail/view_async" in script:
+            uid = script.split("mailUid=")[1].split("&")[0]
+            self.viewed.append(uid)
+            row = next(r for pages in self.folders.values() for rows in pages for r in rows if r["mailUid"] == uid)
+            return json.dumps(f"<view {row['subject']}>")
+        if "list_async" in script and self.refused:
+            form = parse_qs(json.loads(_BODY.search(script)[1]))
+            if form.get("folderUid") == [self.refused]:
+                return json.dumps(json.dumps({"result": False}))
+        return super().eval_js(script)
+
+
+def _rows(path: Path) -> dict[str, tuple[str, str]]:
+    with sqlite3.connect(path) as conn:
+        return {uid: (folder, subject) for uid, folder, subject in conn.execute("SELECT uid, folder, subject FROM messages")}
+
+
+def test_a_second_drafts_run_forgets_a_removed_draft_and_rereads_an_edited_one(tmp_path: Path, monkeypatch) -> None:
+    kept, edited, moved, removed = (_row(uid, DRAFTS, 1) for uid in ("d-kept", "d-edit", "d-date", "d-gone"))
+    mailon = _LiveDrafts({DRAFTS: [[kept, edited, moved, removed]]})
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("INSERT INTO attachments (uid, filename, href, status, first_seen) VALUES ('d-gone', 'a.pdf', '', 'ok', 0)")
+    mailon.viewed.clear()
+    # The owner edits one draft's subject, saves another later, and sends or deletes a third.
+    mailon.folders[DRAFTS] = [[kept, {**edited, "subject": "고친 제목"}, {**moved, "timeMillis": moved["timeMillis"] + 60_000}]]
+
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+
+    assert _rows(tmp_path / "state.db") == {"d-kept": ("drafts", "subject d-kept"), "d-edit": ("drafts", "고친 제목"),
+                                             "d-date": ("drafts", "subject d-date")}
+    assert sorted(mailon.viewed) == ["d-date", "d-edit"]
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM attachments WHERE uid = 'd-gone'").fetchone() == (0,)
+
+
+def test_a_drafts_list_that_does_not_read_to_its_end_forgets_nothing(tmp_path: Path, monkeypatch) -> None:
+    mailon = _LiveDrafts({DRAFTS: [[_row("d1", DRAFTS, 1), _row("d2", DRAFTS, 1)]]})
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+    mailon.refused = DRAFTS
+
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+
+    assert set(_rows(tmp_path / "state.db")) == {"d1", "d2"}
+
+
+def test_a_sent_sync_replaces_the_draft_row_of_the_same_uid(tmp_path: Path, monkeypatch) -> None:
+    mailon = _LiveDrafts({DRAFTS: [[_row("d1", DRAFTS, 1)]]})
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+    # If the webmail keeps a draft's uid when it is sent, the sent copy must win: triage reads folder == 'sent'.
+    mailon.folders = {SENT: [[_row("d1", SENT, 0.5)]]}
+
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "sent") == 0
+
+    assert _rows(tmp_path / "state.db")["d1"][0] == "sent"
+
+
+def test_a_user_folder_sync_replaces_the_draft_row_of_the_same_uid(tmp_path: Path, monkeypatch) -> None:
+    mailon = _LiveDrafts({DRAFTS: [[_row("d1", DRAFTS, 1)]]})
+    assert _cmd_sync(tmp_path, monkeypatch, mailon, "drafts") == 0
+    mailon.folders = {PROJECT: [[_row("d1", PROJECT, 0.5)]]}
+
+    _new, db = _sync(tmp_path, mailon)
+
+    assert _rows(db.path)["d1"][0] == f"folder:{PROJECT}"
+
+
+def _search(monkeypatch, capsys, db_path: Path, **flags: bool) -> list[str]:
+    monkeypatch.setattr(mail_wrapper, "_cfg", lambda: {"db": db_path, "mask_salt": "", "repo": db_path.parent})
+    mail_wrapper.cmd_search(argparse.Namespace(query="1", limit=10, masked=False, **({"drafts": False} | flags)))
+    return [mail["uid"] for mail in json.loads(capsys.readouterr().out).get("mails", [])]
+
+
+def test_search_leaves_the_drafts_box_out_unless_asked(tmp_path: Path, monkeypatch, capsys) -> None:
+    path = _store(tmp_path)
+    assert sorted(_search(monkeypatch, capsys, path)) == ["i1", "s1"]
+    assert _search(monkeypatch, capsys, path, drafts=True) == ["d1"]
+
+
+def test_all_folders_still_lists_a_row_without_a_folder(tmp_path: Path, monkeypatch, capsys) -> None:
+    # An older state.db (its folder column allowed NULL) keeps such rows in --all-folders, as 1 = 1 did.
+    path = tmp_path / "state.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE messages (uid TEXT PRIMARY KEY, folder TEXT, subject TEXT, sender TEXT, "
+                     "recv_date TEXT, markdown_path TEXT, saved_at INTEGER)")
+        conn.executemany("INSERT INTO messages VALUES (?, ?, ?, 'x', ?, 'm.md', 0)",
+                         [("i1", "inbox", "i1", "2026-12-01"), ("s1", None, "s1", "2026-12-02"),
+                          ("d1", "drafts", "d1", "2026-12-03")])
+    assert sorted(m["uid"] for m in _list(monkeypatch, capsys, path, all_folders=True)["mails"]) == ["i1", "s1"]
+
+
+def test_the_gate_searches_the_drafts_box_only_when_asked() -> None:
+    assert gate.build(["mail-search", "견적", "--limit", "5", "--drafts"])[1][-5:] == [
+        "--limit", "5", "--query", "견적", "--drafts"]
+    assert "--drafts" not in gate.build(["mail-search", "견적"])[1]

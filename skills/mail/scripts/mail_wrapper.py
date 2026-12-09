@@ -139,7 +139,7 @@ def cmd_list(args) -> int:
                              note=SYNC_FALLBACK_NOTE)
     if args.all_folders:
         # The drafts box is the owner's unsent mail: read only through --drafts, never by triage or the digest.
-        where, params = "folder != ?", ("drafts",)
+        where, params = "COALESCE(folder, '') != ?", ("drafts",)
     elif drafts:
         where, params = "folder = ?", ("drafts",)
     elif args.user_folders:
@@ -211,7 +211,7 @@ def _snippet(body: str, word: str) -> str:
 def cmd_search(args) -> int:
     """Every query word must appear in the subject, sender or saved Markdown body (case-insensitive).
 
-    All folders; mails matched by subject or sender alone come first, then body matches, each newest
+    Every folder but the drafts box (``--drafts`` searches only the drafts box); mails matched by subject or sender alone come first, then body matches, each newest
     first, so a remembered subject is not pushed past the limit by mails that merely mention the words.
     Read-only (state.db opened mode=ro, Markdown only read). A mail whose Markdown file is missing is
     still matched by subject and sender and counted in `without_body`.
@@ -220,7 +220,9 @@ def cmd_search(args) -> int:
     words = [word.casefold() for word in args.query.split()]
     if not words:
         return _error("search", "usage_error", "--query에 찾을 낱말이 필요.")
-    rows = _db_rows(cfg, "1 = 1", (), None)
+    # The drafts box is the owner's unsent mail: searched only when asked (2026-12-09, review of #296).
+    rows = (_db_rows(cfg, "folder = ?", ("drafts",), None) if getattr(args, "drafts", False)
+            else _db_rows(cfg, "COALESCE(folder, '') != ?", ("drafts",), None))
     if not rows:
         return _error("search", "not_found",
                       "state.db가 없거나 비어 있음. 먼저 `list --sync`로 수집할 것.")
@@ -375,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--query", required=True)
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--masked", action="store_true", default=False)
+    s.add_argument("--drafts", action="store_true", default=False, help="search the drafts box only (read-only)")
     s.set_defaults(fn=cmd_search)
 
     s = sub.add_parser("classify", help="metadata-only triage (subject/sender)")

@@ -626,6 +626,32 @@ class InboxScraper:
         finally:
             self.folder_uid, self.all_folders = saved
 
+    def list_whole_folder(self, folder_uid: str, *, max_pages: int = 25) -> tuple[list[MailRef], bool]:
+        """Every row of one small folder (the drafts box), newest first, and whether the list is complete.
+
+        Complete means every page answered ``result: true`` and the walk ended on a short page before
+        ``max_pages``. A refused page or the cap makes it incomplete, so the caller removes nothing for absence."""
+        saved = (self.folder_uid, self.all_folders)
+        self.folder_uid, self.all_folders = folder_uid, False
+        refs: list[MailRef] = []
+        seen: set[str] = set()
+        try:
+            for page in range(1, max_pages + 1):
+                data = self.fetch_list_page(page)
+                if data.get("result") is not True:
+                    return refs, False
+                contents = data.get("contents") or []
+                for item in contents:
+                    uid = str(item.get("mailUid") or "")
+                    if uid and uid not in seen:
+                        seen.add(uid)
+                        refs.append(self._ref(uid, item))
+                if len(contents) < PAGE_SIZE:
+                    return refs, True
+            return refs, False
+        finally:
+            self.folder_uid, self.all_folders = saved
+
     def folder_info(self, uid: str) -> dict:
         """The list API's ``folder`` object for one folder (its name, when the server gives one)."""
         saved = (self.folder_uid, self.all_folders)

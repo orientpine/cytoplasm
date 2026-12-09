@@ -1,6 +1,8 @@
 """CLI entry point for mailon.kr backup/sync."""
 from __future__ import annotations
 
+import dataclasses
+
 import argparse
 import json
 import logging
@@ -196,13 +198,15 @@ def _sync_folder(db: StateDB, scraper: InboxScraper, cfg, limit: int,
     """
     label = scraper.folder_label
     skip = db.existing_uids() if scraper.all_folders else db.existing_uids(folder=label)
+    # A draft is the lowest priority: the same uid seen in any other folder replaces its 'drafts' row.
     log.info("[%s] %d already-saved uids will be skipped", label, len(skip))
     new_count = 0
     for mail in scraper.iter_new_mails(skip, limit=limit, state_db=db, full_scan=full_scan):
         if not mail.uid or mail.uid == "None":
             log.warning("skipping mail with empty uid: subject=%r", mail.subject)
             continue
-        if mail.uid not in skip and db.has_message(mail.uid):
+        stored = db.message_row(mail.uid) if mail.uid not in skip else None
+        if stored is not None and stored.get("folder") != "drafts":
             log.warning("[%s] uid %s already recorded under another folder; "
                         "markdown only (no DB row)", label, mail.uid)
             skip.add(mail.uid)  # within-run dedupe
@@ -238,7 +242,7 @@ def _sync_user_folders(db: StateDB, scraper: InboxScraper, cfg, limit: int,
     since_millis = int(since.timestamp() * 1000)
     known = {scraper.folder_uid or "", scraper.sent_uid or ""} - {""}
     folders = select_user_folders(scraper.browser, exclude_uids=known)
-    skip = db.all_uids()
+    skip = db.all_uids() - db.existing_uids(folder="drafts")  # a draft's row gives way to this folder's mail
     new_refs = []
     for uid, name in folders.items():
         db.record_folder(uid, name=name)
@@ -259,6 +263,40 @@ def _sync_user_folders(db: StateDB, scraper: InboxScraper, cfg, limit: int,
         _save_mail(db, mail, cfg, project_root)
         new_count += 1
     return new_count
+
+
+def _sync_drafts(db: StateDB, scraper: InboxScraper, cfg, limit: int, project_root: Path) -> int:
+    """Make the stored drafts match the drafts box (2026-12-09, review of #296). Returns drafts (re)read.
+
+    A draft is read when new, or again when the list shows another subject or date (the owner edited it);
+    its row keeps the list's date so the next run compares like with like. Only after a complete list are
+    stored drafts no longer in the box forgotten (sent or deleted). A uid stored under another folder is that
+    folder's mail and is left alone."""
+    refs, complete = scraper.list_whole_folder(scraper.folder_uid or "")
+    fetched = 0
+    for ref in refs:
+        if limit and fetched >= limit:
+            break
+        row = db.message_row(ref.uid)
+        listed_date = ref.date.isoformat() if ref.date else ""
+        if row is not None and (row.get("folder") != "drafts"
+                                or (row.get("subject"), row.get("recv_date")) == (ref.subject, listed_date)):
+            continue
+        try:
+            mail = scraper.read_mail(ref, state_db=db)
+        except Exception as e:
+            log.error("[drafts] failed uid=%s: %s", ref.uid, e)
+            continue
+        _save_mail(db, dataclasses.replace(mail, date=ref.date or mail.date), cfg, project_root)
+        fetched += 1
+    if complete:
+        gone = db.existing_uids(folder="drafts") - {ref.uid for ref in refs}
+        for uid in gone:
+            db.delete_message(uid)
+        log.info("[drafts] %d listed, %d (re)read, %d no longer in the box forgotten", len(refs), fetched, len(gone))
+    else:
+        log.warning("[drafts] the drafts list did not read to its end; no stored draft was forgotten")
+    return fetched
 
 
 class SyncTerminated(Exception):
@@ -368,7 +406,7 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
                 browser, cfg.attachments_dir, folder_label="drafts", all_folders=False,
                 large_download_budget_s=SYNC_LARGE_DOWNLOAD_BUDGET_S)
             drafts_scraper.folder_uid = drafts_uid
-            counted[0] += _sync_folder(db, drafts_scraper, cfg, limit, PROJECT_ROOT, full_scan)
+            counted[0] += _sync_drafts(db, drafts_scraper, cfg, limit, PROJECT_ROOT)
 
     if not all_folders and "sent" in folders:
         if sent_uid:

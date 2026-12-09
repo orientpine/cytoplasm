@@ -134,7 +134,7 @@ def _db_rows(cfg: dict, where: str, params: tuple, limit: int | None) -> list[di
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
         rows = [dict(row) for row in conn.execute(sql, params).fetchall()]
-        names = _folder_names(conn) if any(r["folder"].startswith("folder:") for r in rows) else {}
+        names = _folder_names(conn) if any((r["folder"] or "").startswith("folder:") for r in rows) else {}
         for row in rows:
             if row["folder"] in names:
                 row["folder_name"] = names[row["folder"]]

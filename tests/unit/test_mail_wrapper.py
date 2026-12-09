@@ -298,7 +298,7 @@ def test_list_all_folders_opts_into_allfolder_sync_and_reads_every_folder_but_dr
     # Then: sync explicitly requests all folders and the DB read has no inbox filter.
     assert rc == 0
     assert ("sync", ["sync", "--limit", "5", "--folders", "all"]) in calls
-    assert ("query", ("folder != ?", ("drafts",), 5)) in calls
+    assert ("query", ("COALESCE(folder, '') != ?", ("drafts",), 5)) in calls
 
 
 def test_list_user_folders_syncs_them_within_the_day_limit(monkeypatch: pytest.MonkeyPatch) -> None:
