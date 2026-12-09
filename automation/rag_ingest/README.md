@@ -47,6 +47,11 @@ Discord source 전체를 fail-closed로 건너뛴다.
 다운이면 잡이 큐에 남고 다음 cron tick에 재시도된다. state/커서는 전달 성공
 후에만 전진한다(at-least-once + 멱등 upsert = 유실 0, 중복 0).
 
+원천을 못 읽은 tick(Discord 인증·네트워크 실패, obsidian 미러 없음)도 exit 0 이라 잡은 초록으로
+남는다. 그래서 파이프라인은 원천별 연속 건너뜀 횟수를 `state_dir/source-health.json`에 남기고
+(다음에 읽으면 지움, 그 원천을 시도하지 않은 실행은 그대로 둠), `python3 -m automation.doctor`의
+「정기 작업」이 `rag-ingest-<원천>`으로 1회부터 WARN, 6회(1시간)부터 고장으로 알린다.
+
 obsidian 미러 sync 실패는 파이프라인을 중단하지 않는다(Codified decision 2):
 WARN 로그 후 last-good 미러가 있으면 그대로 스캔(신선도 희생 수용), 없으면
 그 tick의 obsidian 소스만 스킵한다. 스킵된 tick은 deletion sync를 건드리지
@@ -59,7 +64,7 @@ WARN 로그 후 last-good 미러가 있으면 그대로 스캔(신선도 희생 
   파일 수·핵심 해시를 read-back한다. `cron/`은 패키지에서 제외한다.
 - 설정: `~/.hermes/rag-ingest/config.json` (600; `config.example.json` 참조 —
   guild id 등은 repo에 두지 않는다)
-- 시크릿: `~/.env.secrets`의 `RAG_MCP_API_KEY`(ops 핸드오프), `DISCORD_BOT_TOKEN`
+- 시크릿: `~/.env.secrets`의 `RAG_MCP_API_KEY`(ops 핸드오프). Discord 원천은 노드 발신 봇(`automation/notice_bot.py`의 `resolve_token`, 설치된 `notice-bot.json`)으로 읽고, 그것이 없을 때만 `~/.env.secrets`의 `DISCORD_BOT_TOKEN`(설정 `discord.token_env`)을 쓴다. 그 봇이 길드의 #team(과 켠 경우 #agents-log)을 읽을 수 있어야 한다(채널 보기 + 메시지 기록 보기).
 - 워처: 배포기가 `cron/rag_ingest_watch.py`를
   `~/.hermes/scripts/rag_ingest_watch.py`로 별도 배포하고, 없을 때만
   `hermes cron create "every 10m" --name rag-ingest-watch --no-agent --script rag_ingest_watch.py --deliver local`

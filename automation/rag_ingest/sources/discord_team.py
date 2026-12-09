@@ -14,6 +14,7 @@ default urllib User-Agent — a DiscordBot-form User-Agent is mandatory.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -229,9 +230,11 @@ def scan_discord(
     state["discord_channels"] = channels
 
     self_id = str(state.get("discord_self_id", ""))
-    if not self_id:
+    sender = hashlib.sha256(token.encode()).hexdigest()[:16]
+    if not self_id or state.get("discord_self_sender") != sender:
         self_id = str(_request("/users/@me", token, network_log)["id"])
         state["discord_self_id"] = self_id
+        state["discord_self_sender"] = sender
 
     documents: list[LogicalDocument] = []
     for channel_name, handler in (

@@ -11,6 +11,8 @@ from automation.doctor.facts import JobCheck, Run
 from automation.install.checks import Status
 
 KST: Final = ZoneInfo("Asia/Seoul")
+# rag-ingest ticks every 10 minutes: one hour of a source never reading is a fault.
+RAG_SKIP_FAIL: Final = 6
 
 
 def _state(path: Path) -> dict:
@@ -44,4 +46,11 @@ def observe(home: Path, repo: Path, run: Run, now: datetime) -> tuple[JobCheck, 
                        default=0)
         checks.append(JobCheck("supply-chain-reminder", Status.FAIL if attempts >= 2 else Status.WARN,
                                f"공급망 승인 리마인더 전송 실패({attempts}회)"))
+    skipped = _state(home / ".hermes/rag-ingest/source-health.json").get("skipped", {})
+    for source, row in sorted(skipped.items() if isinstance(skipped, dict) else ()):
+        streak = row.get("streak") if isinstance(row, dict) else None
+        if isinstance(streak, int) and streak > 0:
+            checks.append(JobCheck(f"rag-ingest-{source}", Status.FAIL if streak >= RAG_SKIP_FAIL else Status.WARN,
+                                   f"RAG 적재 {source} 원천이 {streak}회 연속 건너뜀"
+                                   f"({row.get('reason', '')}) — 그동안 새 내용이 색인되지 않는다"))
     return tuple(checks)

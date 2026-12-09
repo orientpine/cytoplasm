@@ -4,6 +4,9 @@ The deployed config lives at ``~/.hermes/rag-ingest/config.json`` (mode 600,
 agent-only). The repo ships ``config.example.json`` with placeholders only —
 no guild ids, hostnames beyond LAN aliases, or secrets in git.
 
+The Discord source reads with the node sender (``automation.notice_bot``) when one is
+installed and falls back to ``discord.token_env`` in the secrets file otherwise.
+
 Hermes conversations and agents-log indexing default off, including for existing
 configs. Explicit ``index_hermes_conversations`` and ``discord.index_agents_log``
 opt back in; other sources and already indexed records are untouched.
@@ -76,6 +79,10 @@ class IngestConfig:
     @property
     def queue_path(self) -> Path:
         return self.state_dir / "queue.jsonl"
+
+    @property
+    def health_path(self) -> Path:
+        return self.state_dir / "source-health.json"
 
     @property
     def log_dir(self) -> Path:
@@ -172,7 +179,11 @@ def load_config(path: Path) -> IngestConfig:
         )
         if not discord.guild_id:
             raise ConfigError("discord.enabled requires discord.guild_id")
-        discord_token = read_secret(secrets_file, discord.token_env)
+        from automation import notice_bot
+
+        # The node's live sender first: the account's own bot credential can be retired
+        # while the secrets file still holds it, and then every read is a silent 401.
+        discord_token = notice_bot.resolve_token("") or read_secret(secrets_file, discord.token_env)
 
     obsidian = _parse_obsidian(raw)
 

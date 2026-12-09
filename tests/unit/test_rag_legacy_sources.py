@@ -53,7 +53,7 @@ def test_disabled_agents_log_is_neither_resolved_nor_fetched(tmp_path, monkeypat
 
     monkeypatch.setattr(discord_team, "_request", request)
     state = {"sources": {"old-conversation": {"point_ids": ["point"]}}}
-    docs, present = collect_documents(config, state, set(), {"discord"}, [], [])
+    docs, present = collect_documents(config, state, set(), {"discord"}, [], [], {})
     assert docs == []
     assert present == {}
     assert any("/channels/team-id/messages" in path for path in requests)

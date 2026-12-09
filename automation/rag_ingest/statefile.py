@@ -81,3 +81,26 @@ def remove_document(state: dict[str, Any], source_key: str) -> None:
 def apply_cursor_updates(state: dict[str, Any], cursor_updates: dict[str, str]) -> None:
     for key, value in cursor_updates.items():
         state["cursors"][key] = value
+
+
+def record_source_health(
+    path: Path, attempted: set[str], skipped: dict[str, str], now: str
+) -> None:
+    """Count consecutive skipped runs per source; doctor reads this small file.
+
+    A skipped source still exits 0 (the other sources ran), so without this count a
+    source that never reads again stays invisible. A source this run did not try
+    keeps its count; one it read clears it.
+    """
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8")).get("skipped", {})
+    except (OSError, ValueError, AttributeError):
+        previous = {}
+    rows = {source: row for source, row in previous.items()
+            if source not in attempted and isinstance(row, dict)}
+    for source, reason in skipped.items():
+        old = previous.get(source)
+        old = old if isinstance(old, dict) else {}
+        rows[source] = {"streak": int(old.get("streak", 0)) + 1,
+                        "since": str(old.get("since", now)), "reason": reason}
+    save_state(path, {"skipped": rows, "updated_at": now})

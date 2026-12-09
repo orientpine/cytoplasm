@@ -14,6 +14,7 @@ idempotent upserts).
 
 from __future__ import annotations
 
+import urllib.error
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,8 +35,15 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _skip_reason(error: Exception) -> str:
+    cause = error.__cause__
+    if isinstance(cause, urllib.error.HTTPError):
+        return f"HTTP {cause.code}"
+    return type(cause).__name__ if cause is not None else str(error)[:120]
+
+
 def _scan_obsidian_source(
-    config: IngestConfig, log_lines: list[str]
+    config: IngestConfig, log_lines: list[str], skipped: dict[str, str]
 ) -> tuple[list[LogicalDocument], set[str]] | None:
     """Sync the vault mirror and scan it; ``None`` = source skipped this run.
 
@@ -52,6 +60,7 @@ def _scan_obsidian_source(
     except ObsidianSyncError as error:
         if not mirror_is_healthy(obsidian.mirror_dir):
             log_lines.append(f"WARN obsidian source skipped this run (no usable mirror): {error}")
+            skipped["obsidian"] = "no usable mirror"
             return None
         log_lines.append(f"WARN obsidian sync failed, scanning last-good mirror: {error}")
     try:
@@ -63,6 +72,7 @@ def _scan_obsidian_source(
         )
     except ObsidianSyncError as error:
         log_lines.append(f"WARN obsidian source skipped this run: {error}")
+        skipped["obsidian"] = "scan failed"
         return None
 
 
@@ -73,11 +83,13 @@ def collect_documents(
     sources: set[str],
     network_log: list[str],
     log_lines: list[str],
+    skipped: dict[str, str],
 ) -> tuple[list[LogicalDocument], dict[str, set[str]]]:
     """Gather documents from all enabled sources.
 
     Returns (documents, {prefix: present_keys}) — present key sets drive
-    deletion of vectors whose backing file disappeared.
+    deletion of vectors whose backing file disappeared. A source that could not
+    be read this run is named in ``skipped`` with a short reason.
     """
     documents: list[LogicalDocument] = []
     present: dict[str, set[str]] = {}
@@ -110,8 +122,9 @@ def collect_documents(
             documents.extend(scan_discord(config, state, pending_keys, network_log))
         except DiscordFetchError as error:
             log_lines.append(f"WARN discord source skipped this run: {error}")
+            skipped["discord"] = _skip_reason(error)
     if "obsidian" in sources and config.obsidian is not None:
-        obsidian_scan = _scan_obsidian_source(config, log_lines)
+        obsidian_scan = _scan_obsidian_source(config, log_lines, skipped)
         if obsidian_scan is not None:
             obsidian_documents, obsidian_keys = obsidian_scan
             documents.extend(obsidian_documents)
@@ -234,9 +247,14 @@ def run_pipeline(
     queued = queuefile.load_jobs(config.queue_path)
     pending_keys = queuefile.pending_source_keys(queued)
 
+    skipped: dict[str, str] = {}
     documents, present = collect_documents(
-        config, state, pending_keys, sources, network_log, log_lines
+        config, state, pending_keys, sources, network_log, log_lines, skipped
     )
+    attempted = {name for name, enabled in (
+        ("discord", config.discord is not None), ("obsidian", config.obsidian is not None),
+    ) if enabled and name in sources}
+    statefile.record_source_health(config.health_path, attempted, skipped, _now_iso())
     new_jobs = plan_jobs(documents, present, state, pending_keys, force)
     if new_jobs:
         queued = queued + new_jobs
