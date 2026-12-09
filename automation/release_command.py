@@ -60,6 +60,43 @@ _MEANINGS: Final = re.compile(r"-# \[release-ask\] meanings: ([1-9][0-9]*=(?:go|
 _PICKED: Final = re.compile(r"-# \[release-ask\] picked: ([1-9][0-9]*) by ([1-9][0-9]{0,19})")
 
 
+#: Discord's own proof of the tap (2026-12-09, parent): a card folded by UPDATE_MESSAGE carries no interaction_metadata,
+#: so the fork answers the tap with a follow-up message on the interaction's token (dori-tools #6 does the same for its
+#: cards). Discord stamps that message with interaction_metadata {type 3 MESSAGE_COMPONENT, user: the presser,
+#: interacted_message_id: the card}, which the card's bot cannot write by itself. It proves the owner pressed a button of
+#: that card; which button is not in the metadata (no custom_id), so the option number stays the bot's fold.
+MESSAGE_COMPONENT: Final = 3
+_PROOF_SCAN: Final = 100
+
+
+def tap_proof(fetch: Callable[[str], object], channel_id: str, card_id: str, bot_id: str, owner_id: str) -> str | None:
+    """The id of the follow-up message Discord stamped for the owner's press on this card, or None.
+
+    Reads up to 100 messages after the card in its channel. Every message whose interaction_metadata names this card must
+    be a message-component follow-up from the card's bot naming the owner; one from anyone else refuses the card.
+    """
+    try:
+        rows = fetch(f"/channels/{channel_id}/messages?after={card_id}&limit={_PROOF_SCAN}")
+    except (OSError, ValueError, urllib.error.URLError):
+        raise CommandRefused("release-card-unverified: the card's channel could not be read") from None
+    if not isinstance(rows, list):
+        return None
+    proofs = [row for row in rows if isinstance(row, dict) and isinstance(row.get("interaction_metadata"), dict)
+              and str(row["interaction_metadata"].get("interacted_message_id")) == card_id]
+    if not proofs or not all(_owner_tap(row, bot_id, owner_id) for row in proofs):
+        return None
+    return min((str(row.get("id")) for row in proofs), key=int)
+
+
+def _owner_tap(row: Mapping[str, object], bot_id: str, owner_id: str) -> bool:
+    meta = row.get("interaction_metadata")
+    author = row.get("author")
+    user = meta.get("user") if isinstance(meta, dict) else None
+    return (isinstance(meta, dict) and meta.get("type") == MESSAGE_COMPONENT and isinstance(user, dict)
+            and str(user.get("id")) == owner_id and isinstance(author, dict) and str(author.get("id")) == bot_id
+            and str(row.get("id", "")).isdigit())
+
+
 @dataclass(frozen=True, slots=True)
 class ReleasePick:
     answer: str
@@ -210,7 +247,11 @@ def verify(
             raise CommandRefused("owner card answer is not the owner's own button press")
         if picked.meaning != "go":
             raise CommandRefused(f"owner picked a release-ask option meaning {picked.meaning}, not go")
+        proof = tap_proof(fetch, link.channel_id, link.message_id, str(author["id"]), owner_id)
+        if proof is None:
+            raise CommandRefused("release-card-unverified: no Discord interaction proof that the owner pressed this card")
         fields |= {
+            "owner_command_card_proof_message_id": proof,
             "owner_command_kind": "card",
             "owner_command_card_sha256": _sha256(card.encode()),
             "owner_command_card_bot_id": str(author["id"]),
@@ -337,6 +378,16 @@ def probe(
                 or str(author.get("id")) != record.get("owner_command_card_bot_id")
                 or card is None or _sha256(card.encode()) != record.get("owner_command_card_sha256")):
             return Probe.BINDING_MISMATCH
+        proof_id = record.get("owner_command_card_proof_message_id", "")
+        if proof_id:
+            try:
+                proof = fetch(f"/channels/{channel_id}/messages/{proof_id}")
+            except (OSError, ValueError, urllib.error.URLError):
+                return Probe.UNVERIFIABLE
+            meta = proof.get("interaction_metadata")
+            if (not _owner_tap(proof, str(author.get("id")), owner_id) or not isinstance(meta, dict)
+                    or str(meta.get("interacted_message_id")) != message_id or str(proof.get("id")) != proof_id):
+                return Probe.BINDING_MISMATCH
     elif str(author.get("id")) != owner_id or author.get("bot"):
         return Probe.BINDING_MISMATCH
     return Probe.APPROVED
