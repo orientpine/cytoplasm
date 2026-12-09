@@ -53,7 +53,9 @@ def test_plan_and_card_bind_only_digest(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert [notice_bot.SURFACE, DIGEST] in json.loads(output)["surface_digests"]
     spec = _spec((notice_bot.SURFACE, DIGEST))
-    assert notice_bot.CARD_LINE in spec.render()
+    assert spec.render_version == 6
+    assert "발신 봇 바꾸기: 노드 알림·승인 카드를 유돌 봇으로 보냄" in spec.render(), "v6 카드는 게시 때 문구 그대로"
+    assert notice_bot.CARD_LINE in replace(spec, render_version=7).render()
     assert VALUE not in output + spec.render()
     assert spec.action_hash() != _spec().action_hash()
 

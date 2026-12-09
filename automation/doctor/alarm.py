@@ -114,9 +114,10 @@ def to_inbox(account: str, findings: Sequence[Finding], *, home: Path, now: date
     from automation import fault_inbox
 
     action = f"sudo -n -u {account} -H sh -c '{DOCTOR_COMMAND}'"
-    issues = [fault_inbox.Issue("doctor", f.key, f"{account} {WORD[f.status]} · {f.label}: {f.detail}", action)
+    issues = [fault_inbox.Issue("doctor", f.key, f"{account} {WORD[f.status]} · {f.label}", action)
               for f in findings if f.status is not Status.PASS]
     events = fault_inbox.sync(home, "doctor", issues, now)
+    state_path(home).unlink(missing_ok=True)
     return f"DOCTOR-ALARM-INBOX events={','.join(events) or 'none'}"
 
 

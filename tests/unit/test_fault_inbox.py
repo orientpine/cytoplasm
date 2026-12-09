@@ -97,6 +97,8 @@ def _finding(key: str, status: Status) -> Finding:
 
 
 def test_doctor_problems_open_and_close_without_any_message(tmp_path: Path) -> None:
+    alarm.state_path(tmp_path).parent.mkdir(parents=True)
+    alarm.state_path(tmp_path).write_text('{"checked_at": "2026-12-08T09:00:00+09:00", "problems": {}}', encoding="utf-8")
     def never(*_: object) -> bool:
         raise AssertionError("inbox mode never posts")
 
@@ -111,7 +113,7 @@ def test_doctor_problems_open_and_close_without_any_message(tmp_path: Path) -> N
     rows = _rows(tmp_path)
     assert [(row["kind"], row["name"]) for row in rows] == [("fault-open", "scheduled-jobs"),
                                                             ("fault-close", "scheduled-jobs")]
-    assert rows[0]["summary"] == "agent 고장 · 라벨-scheduled-jobs: detail"
+    assert rows[0]["summary"] == "agent 고장 · 라벨-scheduled-jobs", "doctor 상세 문구는 원장에 싣지 않는다"
     assert "python3 -m automation.doctor" in str(rows[0]["action"])
     assert not alarm.state_path(tmp_path).exists(), "채널 알람 상태는 건드리지 않는다"
 
@@ -144,3 +146,18 @@ def test_inbox_mode_drops_the_old_channel_alert_state(tick: Tick, tmp_path: Path
     tick(0, 0)
 
     assert not old.exists(), "되돌린 뒤 옛 상태로 엉뚱한 「다시 정상」 글이 나가지 않는다"
+
+
+def test_an_unreadable_state_with_an_open_problem_rebuilds_it_from_the_ledger(
+    tick: Tick, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for minutes in (0, 15):
+        tick(minutes, 7, FAIL)
+    (tmp_path / fault_inbox.DIR / fault_inbox.STATE).write_text("{not json", encoding="utf-8")
+    tick(30, 7, FAIL)
+    tick(45, 0)
+
+    assert "FAULT-INBOX-STATE-UNREADABLE" in capsys.readouterr().err
+    rows = _rows(tmp_path)
+    assert [row["kind"] for row in rows] == ["fault-open", "fault-close"], "열린 문제를 다시 열지 않고 제대로 닫는다"
+    assert rows[0]["id"].removesuffix(":fault-open") == str(rows[1]["id"]).removesuffix(":fault-close")

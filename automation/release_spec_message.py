@@ -195,8 +195,12 @@ def render_v5(spec: ReleaseView, *, bundle_names: str) -> str:
         raise EnvelopeUnavailable("release owner envelope cannot render") from error
 
 
-def approval_surface_lines(spec: ReleaseView) -> list[str]:
-    """Approval-relevant switch notices shared by frozen v6 and new v7 cards."""
+def approval_surface_lines(spec: ReleaseView, *, frozen_v6: bool = False) -> list[str]:
+    """Approval-relevant switch notices shared by frozen v6 and new v7 cards.
+
+    `frozen_v6`: stored v1~v6 card bytes never change, so a v6 replay keeps the wording it was posted with; the
+    2026-12-09 rename (유돌 -> 짱돌/도리, fault routing line) is v7+ only. Each pair is (current, as posted).
+    """
     from automation.release_spec import (
         DORI_SURFACE_PREFIX, GATEWAY_STOP_SURFACE, RAG_MCP_SURFACE,
         LEGACY_SERVICE_LINES as LEGACY_LINES, legacy_service_surface as legacy_surface,
@@ -223,7 +227,7 @@ def approval_surface_lines(spec: ReleaseView) -> list[str]:
         if name.startswith(WRAPPER_SURFACE_PREFIX)
     ]
 
-    return [
+    lines = [
         *(
             ["형이 끈 정기 작업 유지: " + ", ".join(
                 name.removeprefix(OWNER_TIMER_PREFIX) for name, _digest in spec.surface_digests
@@ -278,6 +282,20 @@ def approval_surface_lines(spec: ReleaseView) -> list[str]:
             name == RAG_MCP_SURFACE for name, _digest in spec.surface_digests
         ) else []),
     ]
+    if not frozen_v6:
+        return lines
+    v6_wording = (
+        ("고장 알림: 정기 작업·doctor는 짱돌 받은편지함으로, 나머지는 #dori-pair 로", "고장 알림은 #dori-pair 로(유돌 먼저)"),
+        ("노드 알림·승인 카드를 도리 알림 봇으로 보냄", "노드 알림·승인 카드를 유돌 봇으로 보냄"),
+        ("#agent-chat 무시(짱돌이 받음)", "#agent-chat 무시(유돌이 받음)"),
+        ("도리 게이트: ", "유돌 게이트: "),
+        ("(짱돌 채널)로", "(유돌 채널)로"),
+        ("짱돌 요청 쓰기:", "유돌 요청 쓰기:"),
+        ("짱돌 기억 사본: 짱돌 omo 기억을", "유돌 기억 사본: 유돌 omo 기억을"),
+    )
+    for current, posted in v6_wording:
+        lines = [line.replace(current, posted) for line in lines]
+    return lines
 
 
 def render_v6(spec: ReleaseView, *, bundle_summary: str) -> str:
@@ -295,7 +313,7 @@ def render_v6(spec: ReleaseView, *, bundle_summary: str) -> str:
     facts = [
         f"배포 기준: `{spec.head_sha}`",
         f"배포 묶음: {bundle_summary}",
-        *approval_surface_lines(spec),
+        *approval_surface_lines(spec, frozen_v6=True),
         f"승인 식별값: `{spec.action_hash()}`",
         f"변경 상세: {len(spec.detail_messages())}개 메시지",
     ]

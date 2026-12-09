@@ -128,7 +128,7 @@ def test_release_plan_binds_fault_destination_and_one_card_line(monkeypatch, cap
     spec = replace(_spec(), surface_digests=tuple(map(tuple, after["surface_digests"])))
     old = replace(spec, surface_digests=tuple(map(tuple, baseline["surface_digests"])))
     assert spec.action_hash() != old.action_hash()
-    assert spec.render().count("고장 알림: 정기 작업·doctor는 짱돌 받은편지함으로, 나머지는 #dori-pair 로") == 1
+    assert spec.render().count("고장 알림은 #dori-pair 로(유돌 먼저)") == 1
     assert "fault-channel:" not in json.dumps(before)
 
 

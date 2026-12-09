@@ -71,10 +71,31 @@ def _load(folder: Path) -> dict[str, dict[str, object]]:
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as failure:
-        print(f"FAULT-INBOX-STATE-UNREADABLE reason={type(failure).__name__} — 열린 문제를 비운 상태로 다시 셈다",
+        print(f"FAULT-INBOX-STATE-UNREADABLE reason={type(failure).__name__} — 열린 문제를 원장에서 다시 세운다",
               file=sys.stderr, flush=True)
-        return {}
+        return _from_ledger(folder)
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+
+
+def _from_ledger(folder: Path) -> dict[str, dict[str, object]]:
+    """열린 문제를 덧붙이기만 하는 원장에서 다시 만든다: 닫힘이 없는 마지막 열림·하루 넘김이 열린 문제다."""
+    state: dict[str, dict[str, object]] = {}
+    try:
+        lines = (folder / LEDGER).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return state
+    for line in lines:
+        try:
+            row = json.loads(line)
+            key = _key(str(row["source"]), str(row["name"]))
+            if row["kind"] == "fault-close":
+                state.pop(key, None)
+                continue
+            state[key] = {name: row[name] for name in ("source", "name", "summary", "action", "first", "last", "count")}
+            state[key] |= {"opened": True, "stale": row["kind"] == "fault-stale"}
+        except (ValueError, KeyError, TypeError):
+            continue
+    return state
 
 
 def _save(folder: Path, state: dict[str, dict[str, object]]) -> None:
