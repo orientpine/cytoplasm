@@ -84,23 +84,27 @@ def apply_cursor_updates(state: dict[str, Any], cursor_updates: dict[str, str]) 
 
 
 def record_source_health(
-    path: Path, attempted: set[str], skipped: dict[str, str], now: str
+    path: Path, settled: set[str], skipped: dict[str, str], now: str
 ) -> None:
     """Count consecutive skipped runs per source; doctor reads this small file.
 
     A skipped source still exits 0 (the other sources ran), so without this count a
-    source that never reads again stays invisible. A source this run did not try
-    keeps its count; one it read clears it.
+    source that never reads again stays invisible. ``settled`` names the sources this
+    run decides (tried, or now disabled): their old count is dropped unless they were
+    skipped again. A source this run did not try keeps its count.
     """
     try:
-        previous = json.loads(path.read_text(encoding="utf-8")).get("skipped", {})
-    except (OSError, ValueError, AttributeError):
-        previous = {}
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        loaded = {}
+    previous = loaded.get("skipped") if isinstance(loaded, dict) else None
+    previous = previous if isinstance(previous, dict) else {}
     rows = {source: row for source, row in previous.items()
-            if source not in attempted and isinstance(row, dict)}
+            if source not in settled and isinstance(row, dict)}
     for source, reason in skipped.items():
         old = previous.get(source)
         old = old if isinstance(old, dict) else {}
-        rows[source] = {"streak": int(old.get("streak", 0)) + 1,
-                        "since": str(old.get("since", now)), "reason": reason}
+        streak = old.get("streak")
+        streak = streak if isinstance(streak, int) and not isinstance(streak, bool) else 0
+        rows[source] = {"streak": streak + 1, "since": str(old.get("since", now)), "reason": reason}
     save_state(path, {"skipped": rows, "updated_at": now})

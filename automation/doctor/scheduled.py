@@ -46,7 +46,10 @@ def observe(home: Path, repo: Path, run: Run, now: datetime) -> tuple[JobCheck, 
                        default=0)
         checks.append(JobCheck("supply-chain-reminder", Status.FAIL if attempts >= 2 else Status.WARN,
                                f"공급망 승인 리마인더 전송 실패({attempts}회)"))
-    skipped = _state(home / ".hermes/rag-ingest/source-health.json").get("skipped", {})
+    rag = home / ".hermes/rag-ingest"
+    state_dir = _state(rag / "config.json").get("state_dir")
+    health = Path(state_dir).expanduser() if isinstance(state_dir, str) and state_dir else rag
+    skipped = _state(health / "source-health.json").get("skipped", {})
     for source, row in sorted(skipped.items() if isinstance(skipped, dict) else ()):
         streak = row.get("streak") if isinstance(row, dict) else None
         if isinstance(streak, int) and streak > 0:

@@ -8,6 +8,7 @@ contracts (config shape, pipeline delivery, peer-report identity).
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import urllib.error
@@ -19,10 +20,11 @@ import pytest
 
 from automation.doctor import scheduled
 from automation.install.checks import Status
-from automation.rag_ingest import statefile
-from automation.rag_ingest.config import DiscordSourceConfig, IngestConfig, load_config
+from automation.rag_ingest import pipeline, statefile
+from automation.rag_ingest.config import DiscordSourceConfig, IngestConfig, ObsidianSourceConfig, load_config
 from automation.rag_ingest.pipeline import run_pipeline
 from automation.rag_ingest.sources import discord_team
+from automation.rag_ingest.sources.obsidian import ObsidianSyncError
 
 LIVE = "synthetic live sender credential"
 RETIRED = "synthetic retired agent credential"
@@ -126,6 +128,40 @@ def test_a_run_that_does_not_try_discord_keeps_its_count(tmp_path: Path, monkeyp
     assert _health(config)["discord"]["streak"] == 1
 
 
+def test_a_source_turned_off_drops_its_old_count(tmp_path: Path, monkeypatch) -> None:
+    config = _ingest_config(tmp_path)
+    _discord(monkeypatch, status=401)
+    run_pipeline(config, {"discord"}, client=_Client())  # type: ignore[arg-type]
+    run_pipeline(dataclasses.replace(config, discord=None), {"wiki"}, client=_Client())  # type: ignore[arg-type]
+    assert _health(config) == {}
+
+
+@pytest.mark.parametrize("stored", [{"skipped": None}, [], {"skipped": {"discord": {"streak": "x"}}}])
+def test_a_damaged_count_file_starts_over(tmp_path: Path, monkeypatch, stored: Any) -> None:
+    config = _ingest_config(tmp_path)
+    config.state_dir.mkdir()
+    config.health_path.write_text(json.dumps(stored))
+    _discord(monkeypatch, status=401)
+    run_pipeline(config, {"discord"}, client=_Client())  # type: ignore[arg-type]
+    assert _health(config)["discord"]["streak"] == 1
+
+
+@pytest.mark.parametrize(("healthy", "expected"), [(False, {"obsidian"}), (True, set())])
+def test_an_obsidian_mirror_counts_only_when_none_is_usable(
+    tmp_path: Path, monkeypatch, healthy: bool, expected: set[str]
+) -> None:
+    def fail_sync(_config: Any) -> None:
+        raise ObsidianSyncError("remote unreachable")
+
+    monkeypatch.setattr(pipeline, "sync_mirror", fail_sync)
+    monkeypatch.setattr(pipeline, "mirror_is_healthy", lambda _path: healthy)
+    monkeypatch.setattr(pipeline, "scan_obsidian", lambda *_a: ([], set()))
+    obsidian = ObsidianSourceConfig(True, "https://example.invalid/vault.git", tmp_path / "m", tmp_path / "k")
+    config = dataclasses.replace(_ingest_config(tmp_path), discord=None, obsidian=obsidian)
+    run_pipeline(config, {"obsidian"}, client=_Client())  # type: ignore[arg-type]
+    assert set(_health(config)) == expected
+
+
 def test_a_new_sender_refreshes_the_cached_self_identity(tmp_path: Path, monkeypatch) -> None:
     config = _ingest_config(tmp_path, LIVE)
     state = statefile.empty_state()
@@ -150,6 +186,19 @@ def test_doctor_tells_a_skipped_rag_source(tmp_path: Path, streak: int, status: 
               if c.name.startswith("rag-ingest")]
     assert [(c.name, c.status) for c in checks] == [("rag-ingest-discord", status)]
     assert "HTTP 401" in checks[0].detail
+
+
+def test_doctor_reads_the_count_where_the_config_keeps_its_state(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "state-elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "source-health.json").write_text(
+        json.dumps({"skipped": {"discord": {"streak": 6, "reason": "HTTP 404"}}}))
+    config = tmp_path / ".hermes/rag-ingest/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"state_dir": str(elsewhere)}))
+    checks = [(c.name, c.status) for c in scheduled.observe(tmp_path, tmp_path, lambda *_a: (0, ""), NOW)
+              if c.name.startswith("rag-ingest")]
+    assert checks == [("rag-ingest-discord", Status.FAIL)]
 
 
 def test_doctor_is_quiet_when_every_source_reads(tmp_path: Path) -> None:

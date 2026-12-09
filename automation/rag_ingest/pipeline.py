@@ -251,10 +251,10 @@ def run_pipeline(
     documents, present = collect_documents(
         config, state, pending_keys, sources, network_log, log_lines, skipped
     )
-    attempted = {name for name, enabled in (
+    settled = {name for name, enabled in (
         ("discord", config.discord is not None), ("obsidian", config.obsidian is not None),
-    ) if enabled and name in sources}
-    statefile.record_source_health(config.health_path, attempted, skipped, _now_iso())
+    ) if not enabled or name in sources}
+    statefile.record_source_health(config.health_path, settled, skipped, _now_iso())
     new_jobs = plan_jobs(documents, present, state, pending_keys, force)
     if new_jobs:
         queued = queued + new_jobs
