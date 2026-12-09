@@ -98,7 +98,7 @@ def pending(
                         if not isinstance(users, list):
                             raise ValueError("invalid reaction facts")
                         # Discord leaves `bot` out for a person (it is only present, true, for a bot).
-                        decided |= any(isinstance(user, dict) and user.get("id") == owner_id
+                        decided |= any(isinstance(user, dict) and str(user.get("id")) == owner_id
                                        and not user.get("bot") for user in users)
                     if decided:
                         continue

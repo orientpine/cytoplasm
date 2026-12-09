@@ -90,3 +90,26 @@ def test_inventory_checks_owner_reactions_and_both_retiring_channels(tmp_path: P
     cards = channel_move.pending(tmp_path, frozenset({OLD, NOTICE}), api, "owner")
     # Then
     assert len(cards) == (1 if case == "notice" else 0)
+
+
+@pytest.mark.parametrize("reactor,expected", [
+    ({"id": 100000000000000001}, 0),
+    ({"id": "100000000000000001", "bot": False}, 0),
+    ({"id": 100000000000000001, "bot": True}, 1),
+    ({"id": 100000000000000002}, 1),
+])
+def test_inventory_matches_the_owner_id_whatever_its_json_type(
+    tmp_path: Path, reactor: dict[str, object], expected: int,
+) -> None:
+    # Given
+    path = tmp_path / ".hermes/mail-triage/drafts/card.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"id": "card-id", "status": "pending", "channel_id": "321", "message_id": "654"}))
+    def api(endpoint):
+        if endpoint == "/channels/321":
+            return {"parent_id": OLD}
+        return [reactor] if "%E2%9C%85" in endpoint else []
+    # When
+    cards = channel_move.pending(tmp_path, frozenset({OLD}), api, "100000000000000001")
+    # Then
+    assert len(cards) == expected
