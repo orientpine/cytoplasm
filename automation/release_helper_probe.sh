@@ -126,6 +126,19 @@ probe_release_helper_drift() {
     fi
   done
 
+  # Older releases don't require the new inode. Once a candidate does, matching
+  # helper bytes are insufficient: ops must be able to read the provisioned lock.
+  if grep -Fxq 'readonly LOCK_DIR=/var/lib/autophagy-release' "$source_root/automation/converge_origin_main.sh"; then
+    local lock_dir="${HEALTHCHECK_CONVERGE_LOCK_DIR:-/var/lib/autophagy-release}"
+    local lock="$lock_dir/release-converge.lock" lock_group
+    if ! lock_group="$(id -gn)" ||
+       [[ -L "$lock_dir" || ! -d "$lock_dir" || "$(stat -c '%u:%a' -- "$lock_dir")" != 0:755 ||
+          -L "$lock" || ! -f "$lock" || ! -r "$lock" ||
+          "$(stat -c '%u:%a:%G' -- "$lock")" != "0:640:$lock_group" ]]; then
+      release_helper_probe_log "HELPER-DRIFT: missing or unsafe shared release lock $lock"
+      return 1
+    fi
+  fi
   release_helper_probe_log "HELPER-DRIFT-PASS: privileged helpers and units match release sources"
 }
 

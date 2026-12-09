@@ -155,6 +155,9 @@ fi
   || die "SYNC-BLOCK: unsafe release lock directory $LOCK_DIR" 4
 [[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
   || die "SYNC-BLOCK: missing or unsafe release lock $LOCK" 4
+lock_group="$(id -gn "$OPS_USER")" || die "SYNC-BLOCK: cannot resolve release lock group for $OPS_USER" 4
+[[ "$(stat -c %G -- "$LOCK")" == "$lock_group" ]] \
+  || die "SYNC-BLOCK: unexpected release lock group on $LOCK: expected $lock_group" 4
 exec 9<"$LOCK" || die "SYNC-BLOCK: cannot open release lock $LOCK" 4
 flock -x -w 600 9 || die "SYNC-BLOCK: another release convergence is still running" 5
 

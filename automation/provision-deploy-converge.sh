@@ -96,12 +96,11 @@ PY
   log "MIGRATED release floor without deleting $LEGACY_RELEASE_FLOOR"
 fi
 
-# The shared convergence lock lives here rather than /tmp: root (this helper) and ops
-# (the deploy-side converger) must open the SAME file, and fs.protected_regular=2
-# refuses a cross-owner open in a sticky, world-writable directory. setgid so the
-# file's group is now the ops account's primary group, with read-only access.
+# The two convergers share a 0640 root:<ops primary group> lock file in a
+# 0755 root:root directory, outside the ops-writable state tree.
 readonly LOCK_DIR="${LOCK_DIR:-/var/lib/autophagy-release}"
 readonly LOCK="$LOCK_DIR/release-converge.lock"
+lock_group="$(id -gn "$NODE_OPS_ACCOUNT")" || die "cannot resolve release lock group for $NODE_OPS_ACCOUNT"
 [[ ! -L "$LOCK_DIR" ]] || die "unsafe release lock directory $LOCK_DIR"
 if [[ ! -e "$LOCK_DIR" ]]; then
   install -d -m 0755 -o root -g root "$LOCK_DIR"
@@ -111,11 +110,13 @@ fi
 if [[ ! -e "$LOCK" && ! -L "$LOCK" ]]; then
   temp_lock="$(mktemp -d -- "$LOCK_DIR/.provision.XXXXXXXX")"
   trap 'rm -rf -- "$RENDER_DIR" "$temp_lock"' EXIT
-  install -m 0640 -o root -g "$NODE_OPS_ACCOUNT" /dev/null "$temp_lock/lock"
+  install -m 0640 -o root -g "$lock_group" /dev/null "$temp_lock/lock"
   # Publish without replacing an inode another converger may already hold.
   ln -T -- "$temp_lock/lock" "$LOCK"
 fi
 [[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
   || die "unsafe release lock $LOCK"
+[[ "$(stat -c %G -- "$LOCK")" == "$lock_group" ]] \
+  || die "unexpected release lock group on $LOCK: expected $lock_group"
 
 log "READY helper=$HELPER_PATH libdir=$HELPER_LIBDIR locks=$LOCK_DIR"

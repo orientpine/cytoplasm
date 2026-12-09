@@ -54,7 +54,9 @@ def _lock_block(script: Path, *, stop: str) -> str:
     return tail.partition("\n")[2].split(stop, 1)[0]
 
 
-def _lock_command(script: Path, lock_dir: Path, *, probe: str = "") -> tuple[str, ...]:
+def _lock_command(
+    script: Path, lock_dir: Path, *, probe: str = "", expected_group: str = "",
+) -> tuple[str, ...]:
     block = _lock_block(
         script, stop='log "converging' if script == _ROOT_SIDE else "# Inside the pinned snapshot",
     )
@@ -63,11 +65,26 @@ def _lock_command(script: Path, lock_dir: Path, *, probe: str = "") -> tuple[str
 set -eu
 LOCK_DIR="$1"
 LOCK="$1/release-converge.lock"
+OPS_USER="$(id -un)"
+expected_group="$2"
+id() { if [[ -n "$expected_group" ]]; then printf '%s\n' "$expected_group"; else command id -gn; fi; }
 die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf '%s\n' "$*" >&2; }
 flock() { command flock -x -n "${@: -1}"; }
 '''
-    return ("bash", "-c", setup + block + probe, "lock-test", str(lock_dir))
+    # Model NSS resolving the ops group without needing a second account.
+    return ("bash", "-c", setup + block + probe, "lock-test", str(lock_dir), expected_group)
+
+
+def test_root_lock_rejects_wrong_group(tmp_path: Path) -> None:
+    tmp_path.chmod(0o755)
+    (tmp_path / "release-converge.lock").touch(mode=0o640)
+    result = subprocess.run(
+        _lock_command(_ROOT_SIDE, tmp_path, expected_group="wrong-test-group"),
+        capture_output=True, text=True, check=False, timeout=5,
+    )
+    assert result.returncode == 4
+    assert "unexpected release lock group" in result.stderr
 
 
 def test_root_lock_rejects_a_symlink(tmp_path: Path) -> None:

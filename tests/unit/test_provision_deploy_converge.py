@@ -43,7 +43,8 @@ def _provision(prefix: Path, *, times: int = 1) -> subprocess.CompletedProcess[s
         "  done\n"
         '  command install "${args[@]}"\n'
         "}\n"
-        "export -f install\n"
+        "id() { command id -gn; }\n"
+        "export -f install id\n"
     )
     call = " ".join(
         (

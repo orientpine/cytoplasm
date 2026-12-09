@@ -44,6 +44,7 @@ def _run_candidate_check(helper: Path, provenance: Path, current: Path, repo: Pa
             "HEALTHCHECK_RELEASE_SOURCE_ROOT": str(current),
             "HEALTHCHECK_LIBEXEC_DIR": str(helper.parent),
             "HEALTHCHECK_UNIT_DIR": str(helper.parent.parent / "units"),
+            "HEALTHCHECK_CONVERGE_LOCK_DIR": str(helper.parent.parent / "release-lock"),
         }
     )
     script = subprocess.run(
@@ -77,3 +78,20 @@ def test_candidate_differing_from_the_helper_still_blocks_even_when_the_node_rel
 
     assert result.returncode != 0
     assert "HELPER-DRIFT: update_trust.py differs from the rendered release source" in result.stderr
+
+
+def test_lock_transition_blocks_mixed_helper_and_then_missing_shared_lock(tmp_path: Path) -> None:
+    helper, provenance, release_root = _matching_files(tmp_path)
+    installed = helper.parent / "autophagy-converge-origin-main"
+    new_converger = "readonly LOCK_DIR=/var/lib/autophagy-release\n"
+    (release_root / "automation" / "converge_origin_main.sh").write_text(new_converger, encoding="utf-8")
+    repo, commit = _candidate_repo(tmp_path, release_root)
+
+    old_helper = _run_candidate_check(helper, provenance, release_root, repo, commit)
+    assert old_helper.returncode != 0
+    assert "HELPER-DRIFT: autophagy-converge-origin-main differs" in old_helper.stderr
+
+    installed.write_text(new_converger, encoding="utf-8")
+    missing_lock = _run_candidate_check(helper, provenance, release_root, repo, commit)
+    assert missing_lock.returncode != 0
+    assert "HELPER-DRIFT: missing or unsafe shared release lock" in missing_lock.stderr

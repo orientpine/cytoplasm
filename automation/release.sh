@@ -263,6 +263,10 @@ if grep -q 'HELPER-DRIFT:' <<< "$helper_probe_output"; then
     die "노드의 root 수렴 도우미가 릴리스와 다르다 — 위 안내의 프로비저너를 먼저 돌린다(승인 전에 멈췄다)" 4
   fi
 elif (( helper_probe_rc != 0 )); then
+  if git -C "$REPO_ROOT" show "$head:automation/converge_origin_main.sh" 2>/dev/null \
+      | grep -Fx 'readonly LOCK_DIR=/var/lib/autophagy-release' >/dev/null; then
+    die "HELPER-DRIFT-UNKNOWN: 새 공유 잠금과 설치 헬퍼를 확인하지 못해 릴리스를 멈춘다" 4
+  fi
   log "HELPER-DRIFT-UNKNOWN: 노드 도우미를 판정하지 못해 그대로 진행한다 — ${helper_probe_output:0:200}"
 fi
 

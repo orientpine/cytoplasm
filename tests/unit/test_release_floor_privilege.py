@@ -94,14 +94,15 @@ def _provision(prefix: Path, legacy: Path, authoritative: Path) -> subprocess.Co
         "  done\n"
         '  command install "${args[@]}"\n'
         "}\n"
-        "export -f install\n"
+        "id() { command id -gn; }\n"
+        "export -f install id\n"
     )
     command = " ".join(
         (
             "DEPLOY_CONVERGE_ASSUME_ROOT=1",
             f'HELPER_PATH="{prefix}/usr/local/libexec/autophagy-converge-origin-main"',
             f'HELPER_LIBDIR="{prefix}/usr/local/libexec/autophagy-converge.d"',
-            f'LOCK_DIR="{prefix}/srv/autophagy-private/locks"',
+            f'LOCK_DIR="{prefix}/var/lib/autophagy-release"',
             f'LEGACY_RELEASE_FLOOR="{legacy}"',
             f'RELEASE_FLOOR_PATH="{authoritative}"',
             f'bash "{_PROVISION}"',
