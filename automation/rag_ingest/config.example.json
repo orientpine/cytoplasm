@@ -20,6 +20,7 @@
     "enabled": true,
     "guild_id": "REPLACE-GUILD-ID",
     "team_channel": "team",
+    "index_team": false,
     "agents_log_channel": "agents-log",
     "index_agents_log": false,
     "token_env": "DISCORD_BOT_TOKEN",

@@ -47,7 +47,7 @@ def _config_file(tmp_path: Path) -> Path:
         "api_key_env": "RAG_MCP_API_KEY", "state_dir": str(tmp_path / "state"),
         "wiki_dir": str(tmp_path / "wiki"), "notes_dir": str(tmp_path / "notes"),
         "meetings_dir": str(tmp_path / "notes/meetings"), "perspective": {"agent_id": "agent"},
-        "discord": {"enabled": True, "guild_id": "1", "team_channel": "team"},
+        "discord": {"enabled": True, "guild_id": "1", "team_channel": "team", "index_team": True},
     }), encoding="utf-8")
     return path
 

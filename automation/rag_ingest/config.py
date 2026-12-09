@@ -7,9 +7,12 @@ no guild ids, hostnames beyond LAN aliases, or secrets in git.
 The Discord source reads with the node sender (``automation.notice_bot``) when one is
 installed and falls back to ``discord.token_env`` in the secrets file otherwise.
 
-Hermes conversations and agents-log indexing default off, including for existing
-configs. Explicit ``index_hermes_conversations`` and ``discord.index_agents_log``
-opt back in; other sources and already indexed records are untouched.
+Hermes conversations and Discord indexing default off, including for existing
+configs. Explicit ``index_hermes_conversations``, ``discord.index_team`` and
+``discord.index_agents_log`` opt back in; other sources and already indexed records
+are untouched. With neither Discord channel opted in the Discord source is off: no
+token is read and no request is made (2026-12-10: the old team guild is unused and
+no live bot of the node is a member of it).
 """
 
 from __future__ import annotations
@@ -165,15 +168,19 @@ def load_config(path: Path) -> IngestConfig:
     perspective = {str(key): str(value) for key, value in perspective_raw.items()}
 
     discord_raw = raw.get("discord")
+    discord_raw = discord_raw if isinstance(discord_raw, dict) and discord_raw.get("enabled") else {}
+    team_channel = (str(discord_raw.get("team_channel", "team"))
+                    if discord_raw.get("index_team") is True else "")
+    agents_log_channel = (str(discord_raw.get("agents_log_channel", "agents-log"))
+                          if discord_raw.get("index_agents_log") is True else "")
     discord: DiscordSourceConfig | None = None
     discord_token = ""
-    if isinstance(discord_raw, dict) and discord_raw.get("enabled"):
+    if team_channel or agents_log_channel:
         discord = DiscordSourceConfig(
             enabled=True,
             guild_id=str(discord_raw.get("guild_id", "")),
-            team_channel=str(discord_raw.get("team_channel", "team")),
-            agents_log_channel=(str(discord_raw.get("agents_log_channel", "agents-log"))
-                                if discord_raw.get("index_agents_log") is True else ""),
+            team_channel=team_channel,
+            agents_log_channel=agents_log_channel,
             token_env=str(discord_raw.get("token_env", "DISCORD_BOT_TOKEN")),
             bootstrap_limit=int(discord_raw.get("bootstrap_limit", 50)),
         )

@@ -64,7 +64,12 @@ WARN 로그 후 last-good 미러가 있으면 그대로 스캔(신선도 희생 
   파일 수·핵심 해시를 read-back한다. `cron/`은 패키지에서 제외한다.
 - 설정: `~/.hermes/rag-ingest/config.json` (600; `config.example.json` 참조 —
   guild id 등은 repo에 두지 않는다)
-- 시크릿: `~/.env.secrets`의 `RAG_MCP_API_KEY`(ops 핸드오프). Discord 원천은 노드 발신 봇(`automation/notice_bot.py`의 `resolve_token`, 설치된 `notice-bot.json`)으로 읽고, 그것이 없을 때만 `~/.env.secrets`의 `DISCORD_BOT_TOKEN`(설정 `discord.token_env`)을 쓴다. 그 봇이 길드의 #team(과 켠 경우 #agents-log)을 읽을 수 있어야 한다(채널 보기 + 메시지 기록 보기).
+- Discord 원천은 기본 꺼짐이다(기존 설정 포함, 2026-12-10: 옛 팀 서버는 안 쓰고 노드의 살아 있는 봇이
+  그 서버 멤버가 아님). `discord.enabled`에 더해 `discord.index_team: true`(#team)나
+  `discord.index_agents_log: true`(#agents-log)를 켠 채널만 읽고, 둘 다 꺼져 있으면 토큰도 읽지 않는다.
+  끈 원천은 `source-health.json`의 연속 건너뜀 기록이 다음 실행에서 지워져 doctor가 경고하지 않고,
+  이미 색인된 Discord 벡터·커서는 지우지 않는다.
+- 시크릿: `~/.env.secrets`의 `RAG_MCP_API_KEY`(ops 핸드오프). Discord 원천은 노드 발신 봇(`automation/notice_bot.py`의 `resolve_token`, 설치된 `notice-bot.json`)으로 읽고, 그것이 없을 때만 `~/.env.secrets`의 `DISCORD_BOT_TOKEN`(설정 `discord.token_env`)을 쓴다. 그 봇이 길드의 켠 채널을 읽을 수 있어야 한다(채널 보기 + 메시지 기록 보기).
 - 워처: 배포기가 `cron/rag_ingest_watch.py`를
   `~/.hermes/scripts/rag_ingest_watch.py`로 별도 배포하고, 없을 때만
   `hermes cron create "every 10m" --name rag-ingest-watch --no-agent --script rag_ingest_watch.py --deliver local`

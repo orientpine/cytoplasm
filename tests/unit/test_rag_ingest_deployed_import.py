@@ -48,7 +48,7 @@ def test_the_deployed_copy_reads_with_the_release_root_sender(tmp_path: Path) ->
         "api_key_env": "RAG_MCP_API_KEY", "state_dir": str(tmp_path / "state"),
         "wiki_dir": str(tmp_path / "w"), "notes_dir": str(tmp_path / "n"),
         "meetings_dir": str(tmp_path / "n/m"), "perspective": {"agent_id": "agent"},
-        "discord": {"enabled": True, "guild_id": "1"},
+        "discord": {"enabled": True, "guild_id": "1", "index_team": True},
     }))
 
     child = subprocess.run(

@@ -58,8 +58,11 @@ doctor도 자기 계정의 정지 표식과 유닛이 일치하면 정상으로 
 처음부터 스위치·정지 표식이 없는 설치에는 유닛을 새로 만들거나 시작하지 않는다.
 
 RAG 입력을 다시 쓰려면 계정의 `~/.hermes/rag-ingest/config.json`에서
-`index_hermes_conversations: true`와 `discord.index_agents_log: true`를 필요한 것만 켠다.
-다음 수집부터 다시 읽는다. 파일 소스·team 설정은 바꾸지 않는다.
+`index_hermes_conversations: true`, `discord.index_team: true`, `discord.index_agents_log: true`를
+필요한 것만 켠다. 다음 수집부터 다시 읽는다. 파일 소스는 바꾸지 않는다.
+Discord #team도 2026-12-10부터 기본 꺼짐이다(옛 팀 서버는 안 쓰고 노드 봇이 그 서버 멤버가 아님).
+두 채널이 모두 꺼지면 Discord 원천이 통째로 꺼져 토큰도 읽지 않고 doctor도 경고하지 않으며,
+이미 색인된 자료는 지우지 않는다.
 
 ## 유지하는 것
 
