@@ -148,10 +148,15 @@ _FORM_READY_SECONDS = 90.0
 _FORM_POLL_SECONDS = 1.0
 _FILL_ATTEMPTS = 3
 _FILL_RETRY_DELAY_SECONDS = 5.0
+# The fields alone are not enough: the page's own login() calls jQuery's `$`, and on a fast open
+# the fields and login() exist before jQuery has loaded. Node 2026-12-09 23:50 KST: the page opened
+# in 3 s, login() threw "ReferenceError: $ is not defined" at submit and the tick failed. So the
+# form counts as ready only once `$` is there too; this wait runs before the TOTP code is made.
 _FORM_READY_JS = (
     "document.querySelector('input[name=\"ipt-id\"]') && "
     "document.querySelector('input[name=\"ipt-pw\"]') && "
-    "document.querySelector('input[name=\"ipt-otp\"]') ? 'ready' : 'wait'"
+    "document.querySelector('input[name=\"ipt-otp\"]') && "
+    "typeof $ === 'function' ? 'ready' : 'wait'"
 )
 
 
@@ -171,7 +176,7 @@ def _wait_for_form(browser: AgentBrowser) -> None:
                 raise
             log.warning("login form check timed out; the page is still busy")
         if time.monotonic() >= deadline:
-            raise LoginError(f"login form did not appear within {_FORM_READY_SECONDS:.0f}s")
+            raise LoginError(f"login form (fields and its jQuery) did not appear within {_FORM_READY_SECONDS:.0f}s")
         browser.wait_ms(int(_FORM_POLL_SECONDS * 1000))
 
 

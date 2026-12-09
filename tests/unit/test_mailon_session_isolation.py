@@ -54,7 +54,7 @@ if str(_VENDOR) not in sys.path:
     sys.path.insert(0, str(_VENDOR))
 
 from mailon import login as login_mod  # noqa: E402
-from mailon.browser import AgentBrowser  # noqa: E402
+from mailon.browser import AgentBrowser, BrowserError  # noqa: E402
 from mailon.login import LoginError  # noqa: E402
 
 _LOGIN_URL = "https://mailon.kr/integrated/login"
@@ -207,6 +207,43 @@ def test_login_accepts_the_quoted_ok_the_cli_actually_prints() -> None:
         'input[name="ipt-pw"]',
         'input[name="ipt-otp"]',
     ]
+
+
+class _SlowJqueryBrowser(_FakeBrowser):
+    """필드와 login() 은 이미 있지만 jQuery(`$`)는 몇 번 뒤에야 로드되는 페이지.
+
+    그 전에 login() 을 부르면 실제 페이지처럼 ReferenceError 로 실패한다.
+    """
+
+    def __init__(self, urls: list[str], jquery_after_checks: int) -> None:
+        super().__init__(urls)
+        self._checks = 0
+        self._jquery_after = jquery_after_checks
+
+    def _jquery_loaded(self) -> bool:
+        return self._checks > self._jquery_after
+
+    def eval_js(self, script: str) -> str:
+        if "ipt-otp" in script:
+            self._checks += 1
+            needs_jquery = "typeof $" in script
+            return '"ready"' if not needs_jquery or self._jquery_loaded() else '"wait"'
+        if not self._jquery_loaded():
+            raise BrowserError("Evaluation error: ReferenceError: $ is not defined")
+        return self._submit_result
+
+
+def test_login_waits_for_the_page_jquery_before_filling_and_submitting() -> None:
+    # Given: 노드 2026-12-09 23:50 KST — 페이지가 3초 만에 열려 필드와 login() 은 있었지만
+    # jQuery 가 아직 없어 제출에서 "$ is not defined" 로 수집이 실패했다.
+    browser = _SlowJqueryBrowser([_LOGIN_URL, _MAILBOX_URL], jquery_after_checks=2)
+
+    # When: 로그인한다.
+    login_mod.login(browser, _Cfg())
+
+    # Then: `$` 가 생길 때까지 폼 대기를 이어 간 뒤 채우고 제출했다.
+    assert browser.waited_ms >= 2 * 1000
+    assert len(browser.filled) == 3
 
 
 # --------------------------------------------------- 3. 발송 단일 비행 lock
