@@ -149,6 +149,37 @@ def test_policy_version_change_adds_major_operator_note(tmp_path: Path) -> None:
     assert "POLICY_VERSION" in note
 
 
+def _directory_reads(tmp_path: Path, *keys: str) -> tuple[Path, str, str]:
+    repo = _repo(tmp_path)
+    directory = repo / "automation" / "interop" / "approval_directory.py"
+    _ = directory.write_text('_interop_config_string("agent_chat_channel_id")\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "directory reads one key")
+    base = _git(repo, "rev-parse", "HEAD")
+    _ = directory.write_text("".join(f'_interop_config_string("{key}")\n' for key in keys), encoding="utf-8")
+    _git(repo, "commit", "-am", "directory reads more")
+    return repo, base, _git(repo, "rev-parse", "HEAD")
+
+
+def test_reading_a_release_restore_value_is_not_a_major_contract_change(tmp_path: Path) -> None:
+    repo, base, head = _directory_reads(tmp_path, "agent_chat_channel_id", "agent_chat_channel_id_before_release")
+
+    plan = build_plan(repo, base=base, head=head, version="v1.0.1", bump="patch")
+
+    assert plan.major_signals == ()
+
+
+def test_reading_a_new_operator_config_key_still_requires_a_major_release(tmp_path: Path) -> None:
+    repo, base, head = _directory_reads(tmp_path, "agent_chat_channel_id", "agent_chat_backup_channel_id")
+
+    try:
+        build_plan(repo, base=base, head=head, version="v1.0.1", bump="patch")
+    except ReleasePlanError as error:
+        assert "required config keys" in str(error)
+    else:
+        raise AssertionError("a new operator config key must require a major release")
+
+
 def test_patch_bump_allows_a_range_without_major_signals(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

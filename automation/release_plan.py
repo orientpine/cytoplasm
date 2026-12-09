@@ -115,10 +115,16 @@ def _schema_values(repo: Path, revision: str) -> dict[str, str]:
     return values
 
 
+#: A release switch mover (yoodori_channel) keeps the value it replaced under `<key>_before_release` so a later
+#: release can undo the move. The operator never sets it, so reading one is not a node-config contract change.
+_RESTORE_SUFFIX = "_before_release"
+
+
 def _directory_keys(source: str | None) -> tuple[str, ...]:
     if source is None:
         return ()
-    return tuple(sorted(set(re.findall(r'_interop_config_string\(["\']([^"\']+)', source))))
+    keys = set(re.findall(r'_interop_config_string\(["\']([^"\']+)', source))
+    return tuple(sorted(key for key in keys if not key.endswith(_RESTORE_SUFFIX)))
 
 
 def major_signals(repo: Path, *, base: str, head: str) -> tuple[str, ...]:
