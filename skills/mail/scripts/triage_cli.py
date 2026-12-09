@@ -690,6 +690,17 @@ def cmd_withdraw(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_attach(args: argparse.Namespace) -> int:
+    """Add files to a pending card as a new card; the old card closes, nothing is sent (2026-12-09)."""
+    import triage_amend
+
+    draft = triage_amend.add_attachments(args.draft, tuple(args.attachment))
+    print(f"AMENDED draft={draft['id']} replaces={args.draft} attachments={len(draft.get('attachments') or ())} "
+          f"posted={int(bool(draft.get('message_id')))}")
+    _print_thread_line(draft)
+    return 0
+
+
 def cmd_list_drafts(_args: argparse.Namespace) -> int:
     for record in triage_gate.list_drafts():
         print(f"DRAFT id={record['id']} status={record['status']} "
@@ -910,6 +921,11 @@ def build_parser() -> argparse.ArgumentParser:
     withdraw.add_argument("--reason", required=True)
     withdraw.add_argument("--by", required=True)
     withdraw.set_defaults(func=cmd_withdraw)
+
+    attach = sub.add_parser("attach", help="대기 카드에 첨부를 더한 새 카드 (앞 카드는 닫힘, 발송 0건 — 발송은 새 카드 ✅)")
+    attach.add_argument("--draft", required=True)
+    attach.add_argument("--attachment", action="append", required=True, metavar="PATH")
+    attach.set_defaults(func=cmd_attach)
 
     sub.add_parser("list-drafts", help="초안 목록 (마스킹)").set_defaults(func=cmd_list_drafts)
     sub.add_parser("mode", help="유효 mail-mode + 실패 카운터").set_defaults(func=cmd_mode)

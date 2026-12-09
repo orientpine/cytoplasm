@@ -26,12 +26,15 @@ NOTICE = "🔁 새 판으로 대체됨 — 이 카드는 실행되지 않습니�
 WITHDRAWN = "withdrawn-by-requester"
 SHARE_MOVED = "drive-share-folder-moved"
 SHARE_MOVED_NOTICE = "⛔ 드라이브 공유 폴더가 바뀌어 닫은 카드 — 이 메일은 나가지 않습니다. 짱돌에게 새 카드를 요청해 주세요."
+AMENDED = "amended-with-attachments"
+AMENDED_NOTICE = "📎 첨부를 더한 새 판으로 대체됨 — 이 카드는 실행되지 않습니다. 아래 새 카드에서 승인해 주세요."
 #: Why a finished card can no longer be withdrawn, in the words the requester reads (2026-11-27:
 #: 4803bb, already replaced by 877274, was refused with only "상태=expired").
 _FINISHED = {
     REASON: "같은 스레드의 새 판으로 대체되어 닫힘",
     WITHDRAWN: "요청한 쪽이 이미 거둠",
     SHARE_MOVED: "드라이브 공유 폴더가 바뀌어 닫힘",
+    AMENDED: "첨부를 더한 새 판으로 대체되어 닫힘",
     "approval-surface-retired": "승인 방식이 바뀌어 만료됨",
 }
 #: Reply/forward markers a revision may add or drop; only these leave the subject (not "[기관명]").
@@ -92,6 +95,23 @@ def _notify_replaced(record: dict) -> None:
         import_module("triage_confirm").notify_result(
             record, f"🔁 앞 카드 대체: {triage_core.shown(record, 'subject')} → {triage_core.shown(record, 'to')}\n"
                     "같은 메일을 고친 새 카드가 이 스레드에 올라와 앞 카드는 나가지 않습니다. 아래 새 카드에서 승인해 주세요.")
+    except Exception as error:  # noqa: BLE001 — the replacement is already committed
+        print(f"NOTIFY-FAIL draft={record.get('id')} err={type(error).__name__}", file=sys.stderr)
+
+
+def close_for_amend(record: dict, new_id: str) -> None:
+    """Close an undecided card that a new draft with more files replaces (``triage_amend``); refuse a decided one."""
+    if not _close(record, AMENDED, AMENDED_NOTICE, {"superseded_by": new_id}):
+        raise triage_gate.GateError(
+            f"카드 {record['id']} 는 형이 이미 결정했거나 지금 처리(발송) 중이라 고치지 않습니다", 1)
+
+
+def notify_amended(record: dict) -> None:
+    """One line in the old card's thread once the card with the files added is up."""
+    try:
+        import_module("triage_confirm").notify_result(
+            record, f"📎 앞 카드 대체: {triage_core.shown(record, 'subject')} → {triage_core.shown(record, 'to')}\n"
+                    "첨부를 더한 새 카드가 올라와 앞 카드는 나가지 않습니다. 새 카드에서 승인해 주세요.")
     except Exception as error:  # noqa: BLE001 — the replacement is already committed
         print(f"NOTIFY-FAIL draft={record.get('id')} err={type(error).__name__}", file=sys.stderr)
 

@@ -43,7 +43,7 @@ _UID = re.compile(r"[0-9]{1,20}")
 _REPLY_KEY = re.compile(r"[0-9]{4}-[0-9]{4}-[0-9]{1,3}")
 _DRAFT_ID = re.compile(r"[0-9a-f]{6}")
 #: rc=124 is this gate's own timeout kill: the child ran and may have posted its card (36b605, 2026-11-04).
-_CARD_CALL = re.compile(r"(\S+) (?:mail-compose|mail-draft) rc=(?:0|124) s=([0-9.]+)")
+_CARD_CALL = re.compile(r"(\S+) (?:mail-compose|mail-draft|mail-draft-attach) rc=(?:0|124) s=([0-9.]+)")
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _SHELL = re.compile(r"[;&|`$<>\\]")
@@ -186,6 +186,9 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [query...], mail-
          "Correction ledger read: glossary-list [--kind lifelog|meeting] (wrong,right rows; no kind = all).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
+         "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
+         "  (any undecided mail card; its card closes and the same mail with the files added is posted as a new\n"
+         "  card in the same thread; nothing is sent, the owner's ✅ on the new card sends it).\n"
          "Dashboard order: order-status <n> <" + "|".join(ORDER_STATUSES) + ">"
          " [--dori <name>] [--post-url <https link>] [--note <text>].\n"
          f"Dashboard todo done: todo-done <pb-<12 hex>-<n>> [--note <text, 1-{_TODO_NOTE_LIMIT}>] (completion only;\n"
@@ -735,6 +738,17 @@ def card_withdraw(args: list[str]) -> list[str]:
             "--draft", args[0], "--reason", reason, "--by", "짱돌"]
 
 
+def draft_attach(args: list[str]) -> list[str]:
+    """``triage_cli attach`` argv: one pending draft and its staged files, each under its display name."""
+    if len(args) < 3 or not _DRAFT_ID.fullmatch(args[0]) or len(args[1:]) % 2 or len(args[1:]) > 64:
+        raise Refused("mail-draft-attach needs <draft id> --attachment <staged> [--attachment <staged> ...]")
+    pairs = list(zip(args[1::2], args[2::2]))
+    if any(flag != "--attachment" for flag, _ in pairs):
+        raise Refused("mail-draft-attach takes only --attachment <staged>")
+    files = [word for _, value in pairs for word in ("--attachment", named_attachment(STAGING, _value(value, "file")))]
+    return ["/usr/bin/python3", str(LIVE / "mail/scripts/triage_cli.py"), "attach", "--draft", args[0], *files]
+
+
 def order_status(args: list[str]) -> list[str]:
     """``order-update`` argv for one dashboard order; the writer is always 짱돌."""
     if len(args) < 2 or not _ORDER_NUMBER.fullmatch(args[0]) or args[1] not in ORDER_STATUSES:
@@ -784,6 +798,8 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         return name, ["/usr/bin/python3", "-m", "automation.project_board", name, *args], RELEASE
     if name == "card-withdraw":
         return name, card_withdraw(args), RELEASE
+    if name == "mail-draft-attach":
+        return name, draft_attach(args), RELEASE
     if name == "release-notes":
         if len(args) != 1 or _RELEASE_TAG.fullmatch(args[0]) is None:
             raise Refused("release-notes needs <vX.Y.Z>")
@@ -996,7 +1012,8 @@ def main() -> int:
             words = shlex.split(raw)
         except ValueError as exc:
             raise Refused(f"cannot parse: {exc}") from None
-        if words and words[0] not in (*CARD_COMMANDS, *JOB_COMMANDS, "order-status") and len(raw) > 600:
+        if words and words[0] not in (*CARD_COMMANDS, *JOB_COMMANDS, "order-status", "mail-draft-attach") \
+                and len(raw) > 600:
             raise Refused("read command too long")
         words, todo = todo_origin(words)
         basis = None
@@ -1078,7 +1095,7 @@ def main() -> int:
             else:
                 rc = stage_all_attachments(argv[0])
         else:
-            env = card_env(HOME, RELEASE, ENV) if name in (*CARD_COMMANDS, "card-withdraw") else ENV
+            env = card_env(HOME, RELEASE, ENV) if name in (*CARD_COMMANDS, "card-withdraw", "mail-draft-attach") else ENV
             if name == "obsidian-request":
                 argv = stage_body(argv, STAGING)
             if name == "calendar-request":
