@@ -17,11 +17,12 @@ import io
 import subprocess
 import sys
 import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from automation import release_store
+from automation import node_config, release_store
 
 _REPO = Path(__file__).resolve().parents[2]
 _STORE = _REPO / "automation" / "release_store.py"
@@ -111,12 +112,35 @@ def test_root_refuses_nonconfigured_store_before_dispatch(
         pytest.fail("nonconfigured store reached command dispatch")
 
     monkeypatch.setattr(release_store.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(release_store, "_configured_store_root", lambda: tmp_path / "configured")
+    _configure_paths(monkeypatch, tmp_path / "configured", tmp_path / "mirror")
     monkeypatch.setattr(release_store, operation, no_dispatch)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
     monkeypatch.setattr(sys, "argv", [str(_STORE), *args, "--store-root", str(tmp_path / "other")])
 
     with pytest.raises(release_store.ReleaseStoreError, match="--store-root"):
+        release_store.main()
+
+
+def _configure_paths(monkeypatch: pytest.MonkeyPatch, store: Path, mirror: Path) -> None:
+    config = replace(node_config.default_node_config(), service_root=store, deploy_checkout=mirror)
+    monkeypatch.setattr(node_config, "load_node_config", lambda: config)
+
+
+def test_root_refuses_nonconfigured_git_root_before_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_install(*_args: Path | str | bytes, git_root: Path | None = None) -> Path:
+        pytest.fail("nonconfigured Git root reached install")
+
+    monkeypatch.setattr(release_store.os, "geteuid", lambda: 0)
+    _configure_paths(monkeypatch, tmp_path / "configured", tmp_path / "mirror")
+    monkeypatch.setattr(release_store, "_install", no_install)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(
+        sys, "argv", [str(_STORE), "install", "--sha", _SHA, "--git-root", str(tmp_path / "other")],
+    )
+
+    with pytest.raises(release_store.ReleaseStoreError, match="--git-root"):
         release_store.main()
 
 
@@ -126,7 +150,7 @@ def test_root_installs_into_configured_store_by_default(
     mirror, sha = _committed_fixture(tmp_path)
     store = tmp_path / "configured"
     monkeypatch.setattr(release_store.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(release_store, "_configured_store_root", lambda: store)
+    _configure_paths(monkeypatch, store, mirror)
     monkeypatch.setattr(
         sys, "stdin", io.TextIOWrapper(io.BytesIO(_tar_gz({"seed.txt": "committed\n"}))),
     )

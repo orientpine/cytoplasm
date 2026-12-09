@@ -237,7 +237,7 @@ def _verify_current(sha: str, store_root: Path) -> None:
         raise ReleaseStoreError(f"current/.origin-sha is {marker}, expected {sha}")
 
 
-def _configured_store_root() -> Path:
+def _configured_paths() -> tuple[Path, Path]:
     module_root = Path(__file__).resolve().parent
     import_root = (
         module_root
@@ -247,7 +247,8 @@ def _configured_store_root() -> Path:
     if str(import_root) not in sys.path:
         sys.path.insert(0, str(import_root))
     from automation.node_config import load_node_config
-    return load_node_config().service_root
+    config = load_node_config()
+    return config.service_root, config.deploy_checkout
 
 
 def main() -> int:
@@ -270,8 +271,9 @@ def main() -> int:
     if args.command == "current" and not is_root and args.store_root is not None:
         store_root = args.store_root
         configured_store = None
+        configured_mirror = None
     else:
-        configured_store = _configured_store_root()
+        configured_store, configured_mirror = _configured_paths()
         store_root = args.store_root if args.store_root is not None else configured_store
     if is_root and store_root != configured_store:
         raise ReleaseStoreError("root may only use --store-root matching the configured service root")
@@ -280,6 +282,8 @@ def main() -> int:
     if args.command == "install":
         if store_root == configured_store and args.git_root is None:
             raise ReleaseStoreError("privileged release install requires --git-root")
+        if is_root and args.git_root != configured_mirror:
+            raise ReleaseStoreError("root may only use --git-root matching the configured deploy checkout")
         release = _install(args.sha, store_root, sys.stdin.buffer.read(), git_root=args.git_root)
         print(f"RELEASE-STORE-OK installed={release} current->{args.sha}")
         return 0
