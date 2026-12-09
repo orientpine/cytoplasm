@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
+import pwd
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -49,7 +51,7 @@ def _blocked(reason: str) -> Verdict:
     return Verdict(False, reason)
 
 
-def _git(git_root: Path, *args: str) -> str | None:
+def _git(git_root: Path, *args: str, git_user: str | None = None) -> str | None:
     """미러는 읽기 전용 객체 저장소로만 쓴다 — 워킹트리는 보지도 실행하지도 않는다.
 
     ``safe.directory`` 를 그 경로 하나에만 명시하는 이유: 자율 배포 경로의 특권 헬퍼는
@@ -58,9 +60,19 @@ def _git(git_root: Path, *args: str) -> str | None:
     ownership 으로 거부했다 — 2026-08-03 실측으로 승인된 배포가 매 tick 조용히 멈췄다.
     여기서 하는 일은 객체 읽기뿐이라 워킹트리도 훅도 건드리지 않으므로, 호출자가
     지정한 그 디렉터리 하나만 안전하다고 선언한다."""
+    # The privileged installer reads its private staging tree, but Git must
+    # open the ops-owned checkout without that privilege.
+    prefix: tuple[str, ...] = ()
+    if git_user is not None and os.geteuid() == 0:
+        try:
+            if pwd.getpwnam(git_user).pw_uid == 0:
+                return None
+        except KeyError:
+            return None
+        prefix = ("runuser", "-u", git_user, "--")
     try:
         result = subprocess.run(  # noqa: S603 - fixed argv, paths supplied by the caller
-            ("git", "-c", f"safe.directory={git_root}", "-C", str(git_root), *args),
+            (*prefix, "git", "-c", f"safe.directory={git_root}", "-C", str(git_root), *args),
             capture_output=True,
             text=False,
             check=False,
@@ -92,7 +104,7 @@ def _marker_sha(release: Path) -> str | None:
     return value
 
 
-def _expected_tree(git_root: Path, sha: str) -> dict[str, tuple[str, str]] | None:
+def _expected_tree(git_root: Path, sha: str, git_user: str | None) -> dict[str, tuple[str, str]] | None:
     """커밋이 선언하는 (경로 -> 모드, blob oid) 전체.
 
     NUL 열거라 한글·공백 경로가 C-escape 로 인용되지 않는다 — 기본 인용을 그대로
@@ -100,7 +112,7 @@ def _expected_tree(git_root: Path, sha: str) -> dict[str, tuple[str, str]] | Non
     oid 를 여기서 함께 받아 파일당 git 호출을 없앱다 — 1500개 서브프로세스는
     2분 주기 워처가 감당할 비용이 아니다.
     """
-    listing = _git(git_root, "ls-tree", "-r", "-z", sha)
+    listing = _git(git_root, "ls-tree", "-r", "-z", sha, git_user=git_user)
     if listing is None:
         return None
     entries: dict[str, tuple[str, str]] = {}
@@ -128,7 +140,9 @@ def _actual_paths(release: Path) -> tuple[set[str], str | None]:
     return found, None
 
 
-def verify_release(release: Path, *, git_root: Path, reference: str = "origin/main") -> Verdict:
+def verify_release(
+    release: Path, *, git_root: Path, reference: str = "origin/main", git_user: str | None = None,
+) -> Verdict:
     """릴리스 트리 전체가 배포 기준 커밋과 같을 때만 통과한다."""
     if not release.is_dir():
         return _blocked(f"release is not a directory: {release}")
@@ -138,15 +152,15 @@ def verify_release(release: Path, *, git_root: Path, reference: str = "origin/ma
     if marker != release.name:
         return _blocked(f"{_MARKER_NAME} ({marker}) does not match the release directory name")
 
-    tip = (_git(git_root, "rev-parse", "--verify", "--quiet", reference) or "").strip()
+    tip = (_git(git_root, "rev-parse", "--verify", "--quiet", reference, git_user=git_user) or "").strip()
     if not tip:
         return _blocked(f"cannot read {reference} from {git_root}")
     if tip != marker:
         return _blocked(f"release {marker[:12]} is not the {reference} tip {tip[:12]}")
-    if _git(git_root, "cat-file", "-e", f"{marker}^{{commit}}") is None:
+    if _git(git_root, "cat-file", "-e", f"{marker}^{{commit}}", git_user=git_user) is None:
         return _blocked(f"commit {marker[:12]} is unavailable in {git_root}")
 
-    expected = _expected_tree(git_root, marker)
+    expected = _expected_tree(git_root, marker, git_user)
     if expected is None:
         return _blocked(f"cannot enumerate the tree of {marker[:12]}")
     actual, offender = _actual_paths(release)
@@ -184,8 +198,9 @@ def main(argv: list[str] | None = None) -> int:
     _ = parser.add_argument("--release", required=True, type=Path)
     _ = parser.add_argument("--git-root", required=True, type=Path)
     _ = parser.add_argument("--reference", default="origin/main")
+    _ = parser.add_argument("--git-user")
     args = parser.parse_args(argv)
-    verdict = verify_release(args.release, git_root=args.git_root, reference=args.reference)
+    verdict = verify_release(args.release, git_root=args.git_root, reference=args.reference, git_user=args.git_user)
     stream = sys.stdout if verdict.ok else sys.stderr
     print(f"[release-provenance] {'OK' if verdict.ok else 'DEPLOY-BLOCK'}: {verdict.reason}", file=stream)
     return 0 if verdict.ok else 1

@@ -142,7 +142,7 @@ def _remove_tree(root: Path) -> None:
     shutil.rmtree(root)
 
 
-def _verify_release_tree(release: Path, sha: str, git_root: Path) -> None:
+def _verify_release_tree(release: Path, sha: str, git_root: Path, git_user: str | None) -> None:
     verifier = Path(__file__).with_name("release_provenance.py")
     result = subprocess.run(
         (
@@ -155,6 +155,7 @@ def _verify_release_tree(release: Path, sha: str, git_root: Path) -> None:
             str(git_root),
             "--reference",
             sha,
+            *(("--git-user", git_user) if git_user is not None else ()),
         ),
         capture_output=True,
         text=True,
@@ -165,7 +166,10 @@ def _verify_release_tree(release: Path, sha: str, git_root: Path) -> None:
         raise ReleaseStoreError(reason)
 
 
-def _install(sha: str, store_root: Path, archive: bytes, *, git_root: Path | None = None) -> Path:
+def _install(
+    sha: str, store_root: Path, archive: bytes, *,
+    git_root: Path | None = None, git_user: str | None = None,
+) -> Path:
     if not _SHA_RE.match(sha):
         raise ReleaseStoreError(f"sha is not a hex commit id: {sha}")
     releases, current = _layout(store_root)
@@ -173,7 +177,7 @@ def _install(sha: str, store_root: Path, archive: bytes, *, git_root: Path | Non
     prior = current.resolve() if current.is_symlink() else None
     if release.is_dir():
         if git_root is not None:
-            _verify_release_tree(release, sha, git_root)
+            _verify_release_tree(release, sha, git_root, git_user)
         _prune_releases(releases, frozenset(path for path in (release, prior) if path is not None))
         activate_release(current, release)  # idempotent: verify-by-presence, re-flip
         return release
@@ -186,7 +190,7 @@ def _install(sha: str, store_root: Path, archive: bytes, *, git_root: Path | Non
         _ = (candidate / _ORIGIN_SHA_MARKER).write_text(f"{sha}\n", encoding="utf-8")
         _make_read_only(candidate)
         if git_root is not None:
-            _verify_release_tree(candidate, sha, git_root)
+            _verify_release_tree(candidate, sha, git_root, git_user)
         candidate.chmod(0o755)
         os.replace(candidate, release)
         release.chmod(0o555)
@@ -237,7 +241,7 @@ def _verify_current(sha: str, store_root: Path) -> None:
         raise ReleaseStoreError(f"current/.origin-sha is {marker}, expected {sha}")
 
 
-def _configured_paths() -> tuple[Path, Path]:
+def _configured_paths() -> tuple[Path, Path, str]:
     module_root = Path(__file__).resolve().parent
     import_root = (
         module_root
@@ -248,7 +252,7 @@ def _configured_paths() -> tuple[Path, Path]:
         sys.path.insert(0, str(import_root))
     from automation.node_config import load_node_config
     config = load_node_config()
-    return config.service_root, config.deploy_checkout
+    return config.service_root, config.deploy_checkout, config.ops_account
 
 
 def main() -> int:
@@ -272,8 +276,9 @@ def main() -> int:
         store_root = args.store_root
         configured_store = None
         configured_mirror = None
+        ops_account = None
     else:
-        configured_store, configured_mirror = _configured_paths()
+        configured_store, configured_mirror, ops_account = _configured_paths()
         store_root = args.store_root if args.store_root is not None else configured_store
     if is_root and store_root != configured_store:
         raise ReleaseStoreError("root may only use --store-root matching the configured service root")
@@ -284,7 +289,10 @@ def main() -> int:
             raise ReleaseStoreError("privileged release install requires --git-root")
         if is_root and args.git_root != configured_mirror:
             raise ReleaseStoreError("root may only use --git-root matching the configured deploy checkout")
-        release = _install(args.sha, store_root, sys.stdin.buffer.read(), git_root=args.git_root)
+        release = _install(
+            args.sha, store_root, sys.stdin.buffer.read(_MAX_ARCHIVE_BYTES + 1),
+            git_root=args.git_root, git_user=ops_account if is_root else None,
+        )
         print(f"RELEASE-STORE-OK installed={release} current->{args.sha}")
         return 0
     if args.command == "rollback":

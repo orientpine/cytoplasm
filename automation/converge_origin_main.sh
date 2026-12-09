@@ -65,41 +65,69 @@ die() { log "$1"; exit "${2:-1}"; }
 [[ -x "$SNAPSHOT" ]] || die "SYNC-BLOCK: missing root-owned snapshot primitive $SNAPSHOT" 4
 [[ -f "$RELEASE_STORE" ]] || die "SYNC-BLOCK: missing root-owned release store $RELEASE_STORE" 4
 [[ -f "$UPDATE_TRUST" ]] || die "SYNC-BLOCK: missing root-owned update verifier $UPDATE_TRUST" 4
-[[ -d "$MIRROR/.git" ]] || die "SYNC-BLOCK: $MIRROR is not a checkout" 4
-
 as_ops() { runuser -u "$OPS_USER" -- "${@}"; }
+as_ops test -d "$MIRROR/.git" || die "SYNC-BLOCK: $MIRROR is not a checkout" 4
 
 # --- Resolve and verify the target ourselves. No caller gets a say. ----------------
 remote_env=()
-if [[ -e "$UPDATE_CHANNEL_STATE" ]]; then
-  update_channel="$(python3 -I - "$UPDATE_CHANNEL_STATE" <<'PY'
+update_channel="$(python3 -I - "$UPDATE_CHANNEL_STATE" "$OPS_USER" <<'PY'
+from contextlib import ExitStack
 import json
+import os
+from pathlib import Path
+import pwd
+import stat
 import sys
 
-with open(sys.argv[1], encoding="utf-8") as stream:
-    payload = json.load(stream)
-if (
-    not isinstance(payload, dict)
-    or set(payload) != {"update_channel", "version"}
-    or payload["version"] != 1
-):
-    raise SystemExit("invalid update-channel binding")
-channel = payload["update_channel"]
-if channel is None:
-    raise SystemExit(0)
-if not isinstance(channel, str) or not channel.strip():
-    raise SystemExit("invalid update channel")
-sys.stdout.write(channel)
+path = Path(sys.argv[1])
+limit = 16 * 1024
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+try:
+    owner = pwd.getpwnam(sys.argv[2]).pw_uid
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("invalid state path")
+    # Pin each directory too: ops controls ancestors as well as the file name.
+    with ExitStack() as stack:
+        directory = os.open(path.anchor, flags | os.O_DIRECTORY)
+        stack.callback(os.close, directory)
+        for part in path.parts[1:-1]:
+            directory = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            stack.callback(os.close, directory)
+        fd = os.open(path.name, flags, dir_fd=directory)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_size > limit:
+            raise ValueError("unsafe state file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("oversized state file")
+    payload = json.loads(data.decode("utf-8"))
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"update_channel", "version"}
+        or payload["version"] != 1
+    ):
+        raise ValueError("invalid state schema")
+    channel = payload["update_channel"]
+    if channel is not None:
+        if not isinstance(channel, str) or not channel.strip() or "\0" in channel:
+            raise ValueError("invalid channel")
+        sys.stdout.write(channel)
+except FileNotFoundError:
+    raise SystemExit(0) from None
+except (OSError, ValueError, KeyError, RecursionError):
+    print(f"SYNC-BLOCK: invalid or unsafe update-channel state: {path}", file=sys.stderr)
+    raise SystemExit(4) from None
 PY
-  )" || die "SYNC-BLOCK: invalid update-channel binding" 4
-  if [[ -n "$update_channel" ]]; then
-    remote_env=(
-      env
-      GIT_CONFIG_COUNT=1
-      GIT_CONFIG_KEY_0=remote.origin.url
-      "GIT_CONFIG_VALUE_0=$update_channel"
-    )
-  fi
+)" || die "SYNC-BLOCK: cannot use update-channel state: $UPDATE_CHANNEL_STATE" 4
+if [[ -n "$update_channel" ]]; then
+  remote_env=(
+    env
+    GIT_CONFIG_COUNT=1
+    GIT_CONFIG_KEY_0=remote.origin.url
+    "GIT_CONFIG_VALUE_0=$update_channel"
+  )
 fi
 pre_gate_target="$(as_ops "${remote_env[@]}" python3 -I "$UPDATE_TRUST" resolve-signed --mirror "$MIRROR" --allowed-signers "$ALLOWED_SIGNERS" --floor-path "$RELEASE_FLOOR")" \
   || die "SYNC-BLOCK: update trust rejected the remote target" 4

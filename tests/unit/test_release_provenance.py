@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import pwd
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from automation import release_provenance
 from automation.release_provenance import verify_release
 
 
@@ -225,4 +227,25 @@ def test_a_mirror_git_considers_foreign_is_still_readable(
     release, mirror = _setup(tmp_path)
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     verdict = verify_release(release, git_root=mirror)
+    assert verdict.ok, verdict.reason
+
+
+def test_privileged_provenance_reads_git_as_configured_ops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release, mirror = _setup(tmp_path)
+    account = pwd.getpwuid(os.getuid()).pw_name
+    actual_run = subprocess.run
+
+    def unprivileged_run(
+        command: tuple[str, ...], *, capture_output: bool, text: bool, check: bool, timeout: int,
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert command[:5] == ("runuser", "-u", account, "--", "git")
+        return actual_run(command[4:], capture_output=capture_output, text=text, check=check, timeout=timeout)
+
+    monkeypatch.setattr(release_provenance.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release_provenance.subprocess, "run", unprivileged_run)
+
+    verdict = verify_release(release, git_root=mirror, git_user=account)
+
     assert verdict.ok, verdict.reason
