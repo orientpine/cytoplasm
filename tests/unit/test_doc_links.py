@@ -12,6 +12,8 @@ from urllib.parse import unquote
 
 _REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 _LINK: Final = re.compile(r"(?<!!)\[(?:[^\]]*)\]\(([^)]+)\)")
+#: Inline code spans render literally on GitHub, so link syntax inside them is not a link.
+_CODE_SPAN: Final = re.compile(r"(`+).+?\1")
 _HEADING: Final = re.compile(r"^ {0,3}#{1,6}\s+(.+?)\s*$")
 _EXTERNAL: Final = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|/|~)", re.IGNORECASE)
 _CLOSING_HASHES: Final = re.compile(r"\s+#+\s*$")
@@ -125,6 +127,7 @@ def governed_markdown_files(root: Path) -> tuple[Path, ...]:
         *sorted((root / "docs" / "guide").glob("**/*.md")),
         *sorted((root / "docs" / "기능소개").glob("**/*.md")),
         *sorted((root / "docs" / "troubleshooting").glob("**/*.md")),
+        *sorted((root / "skills").glob("*/SKILL.md")),
     )
     return tuple(path for path in candidates if path.is_file())
 
@@ -159,7 +162,7 @@ def collect_broken_links(files: Sequence[Path]) -> tuple[BrokenLink, ...]:
     for source in files:
         text = source.read_text(encoding="utf-8")
         for line_number, line in _visible_lines(text):
-            for matched in _LINK.finditer(line):
+            for matched in _LINK.finditer(_CODE_SPAN.sub("", line)):
                 href = matched.group(1)
                 parsed = _split_href(href)
                 if parsed is None:
@@ -249,6 +252,18 @@ def test_skips_external_and_placeholder_hrefs(tmp_path: Path) -> None:
 
     # Then: none of those hrefs are treated as repo files.
     assert issues == ()
+
+
+def test_skips_link_syntax_inside_inline_code(tmp_path: Path) -> None:
+    # Given: a rendered-card example in a code span next to a real link to a missing file.
+    source = tmp_path / "SKILL.md"
+    source.write_text("`[card](<message link>)` and [next](missing.md)\n", encoding="utf-8")
+
+    # When: the link guard scans that file.
+    issues = collect_broken_links((source,))
+
+    # Then: only the link outside the code span is checked.
+    assert [issue.href for issue in issues] == ["missing.md"]
 
 
 def test_duplicate_headings_receive_github_suffix(tmp_path: Path) -> None:
