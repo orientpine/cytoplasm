@@ -386,6 +386,12 @@ class ChannelFacts:
     guild_id: str | None = None
 
 
+def _former_agent_chats(directory: object) -> frozenset[str]:
+    """Optional directory capability: agent-chat channels the install routed threads to before."""
+    former = getattr(directory, "former_agent_chats", None)
+    return frozenset(former()) if callable(former) else frozenset()
+
+
 class ChannelDirectory(Protocol):
     def owner_dm(self) -> str: ...
 
@@ -476,8 +482,11 @@ def _validate_channel(
                 and facts.parent_id == pinned()
             )
         case ApprovalSurface.AGENT_CHAT_THREAD:
-            is_valid = facts.channel_type in (11, 12) and (
-                facts.parent_id is not None and facts.parent_id == directory.agent_chat()
+            # A stored record drains in the channel it was posted to: a release routing switch moves new
+            # request threads elsewhere, and a thread under an agent chat this install left still binds.
+            is_valid = facts.channel_type in (11, 12) and facts.parent_id is not None and (
+                facts.parent_id == directory.agent_chat()
+                or facts.parent_id in _former_agent_chats(directory)
             )
         case unreachable:
             assert_never(unreachable)

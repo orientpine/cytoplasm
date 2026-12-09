@@ -14,6 +14,10 @@ import triage_core
 import triage_gate
 
 
+class BindingUnverified(triage_gate.GateError):
+    """One draft's stored binding no longer checks out: that draft is refused, the others still run."""
+
+
 class ApprovalBindingLike(Protocol):
     """Read-only fields consumed from the lazily loaded, frozen ApprovalBinding."""
 
@@ -221,7 +225,7 @@ def stored_binding(draft: dict, *, outstanding: Iterable[object] = ()) -> Approv
     except (RuntimeError, TypeError, ValueError) as error:
         if isinstance(error, triage_gate.GateError):
             raise
-        raise triage_gate.GateError(f"승인 바인딩을 확인할 수 없음 — {error}", 3) from error
+        raise BindingUnverified(f"승인 바인딩을 확인할 수 없음 — {error}", 3) from error
 
 
 def is_retired_binding(draft: dict) -> bool:

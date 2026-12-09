@@ -77,3 +77,12 @@ ops 수리 카드는 정책 v8의 요청별 승인 스레드다.
 관련: `automation/yoodori_channel.py`, `automation/memory_curator/deploy-manifest.txt`,
 `automation/interop/approval_directory.py`, `automation/owner_notice.py`,
 `automation/interop/channel_move.py`, `automation/interop/origin_notice.py`.
+
+## 옮긴 뒤 남은 미결 카드 (2026-12-09)
+
+채널을 옮긴 뒤에도 옮기기 전에 올라간 미결 카드는 자기 요청 스레드에서 끝난다. 승인 표면 판정은 스레드의 부모가
+지금 agent chat 이거나 이 설치가 앞서 쓰던 agent chat(interop 설정의 `agent_chat_channel_id`·`_before_release`·override 값)일 때
+받는다. 전에는 지금 채널만 받아, 옛 스레드의 카드 하나가 메일 감시 회차 전체를 rc=3 으로 멈췄다(mail-triage-watch 하루 36회).
+이제 그런 거부가 다른 이유로 나도 그 카드만 `BINDING-REFUSED` 로 건너뛰고 나머지 카드는 처리한다(회차는 실패로 남아 고장 원장에 잡힌다).
+옛 채널을 지우기 전 `channel_move pending` 은 형이 이미 ✅/⛔ 한 카드를 빼고 센다 — 사람 사용자에겐 Discord 가 `bot` 칸을 주지 않는데
+`bot is False` 로 비교해 형 반응을 못 보던 것을 고쳤다.

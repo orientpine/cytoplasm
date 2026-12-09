@@ -533,6 +533,12 @@ def cmd_digest_react(args: argparse.Namespace) -> int:
     return 0
 
 
+def _binding_refused(draft: dict, error: triage_gate.GateError) -> int:
+    """One draft whose stored binding no longer checks out is refused alone; the tick still fails."""
+    print(f"BINDING-REFUSED draft={draft['id']} {triage_core.redact(str(error))[:160]}", file=sys.stderr)
+    return error.exit_code
+
+
 def cmd_watch(_args: argparse.Namespace) -> int:
     """Production cron tick: repost pending, resolve ✅/⛔, send approved (초안 생성 없음)."""
     if os.environ.get("E2E_TEST_MODE"):
@@ -566,6 +572,9 @@ def cmd_watch(_args: argparse.Namespace) -> int:
                 if triage_approval.expire_retired_approval(draft):
                     print(f"EXPIRED draft={draft['id']} reason=approval-surface-retired")
                     continue
+            except triage_approval.triage_binding.BindingUnverified as error:
+                failed_rc = max(failed_rc, _binding_refused(draft, error))
+                continue
             except triage_gate.GateError as error:
                 if error.exit_code != 1:
                     raise
@@ -576,6 +585,8 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             try:
                 _remind_pending(draft, getattr(_args, "reminder_config", None))
                 pending_drafts.append(draft)
+            except triage_approval.triage_binding.BindingUnverified as error:
+                failed_rc = max(failed_rc, _binding_refused(draft, error))
             except triage_gate.GateError as error:
                 if error.exit_code != 1:
                     raise
@@ -604,6 +615,9 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             continue
         try:
             action = triage_confirm.resolve_reaction(draft)
+        except triage_approval.triage_binding.BindingUnverified as error:
+            failed_rc = max(failed_rc, _binding_refused(draft, error))
+            continue
         except triage_gate.GateError as error:
             if error.exit_code != 1:
                 raise

@@ -183,6 +183,9 @@ class DiscordChannelDirectory:
         self._write_cache(channel_id)
         return channel_id
 
+    def former_agent_chats(self) -> frozenset[str]:
+        return former_agent_chat_channels()
+
     def agent_chat(self) -> str:
         """The configured owner-agent chat channel — config key only, fail closed."""
         configured = _configured_agent_chat_channel()
@@ -492,6 +495,22 @@ def _configured_agent_chat_channel() -> str | None:
     if override is not None:
         return override["agent_chat_channel_id"]
     return _interop_config_string("agent_chat_channel_id")
+
+
+def former_agent_chat_channels() -> frozenset[str]:
+    """Agent-chat channels this install routed approval threads to before its current one.
+
+    A release routing switch (notice bot, yoodori-channel) moves new request threads to another channel;
+    the interop and override values it leaves behind name the channels older undecided cards still hang off.
+    """
+    current = _configured_agent_chat_channel()
+    override = channel_override()
+    known = (
+        _interop_config_string("agent_chat_channel_id"),
+        _interop_config_string("agent_chat_channel_id_before_release"),
+        override["agent_chat_channel_id"] if override is not None else None,
+    )
+    return frozenset(channel for channel in known if channel and channel != current)
 
 
 def _interop_config_string(key: str) -> str | None:
