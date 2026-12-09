@@ -9,10 +9,13 @@ the age limit, every time a deploy step asks the record to authorize a surface.
 
 Owner 2026-11-12 (#soodori): "봇 카드 버튼 답도 받게 해." His tap on a Dori question card (dori ask) counts
 too: the link names the card, a bot's own non-webhook components-v2 post folded into a button answer, posted in the
-release server at most 24 hours ago, whose question names a release or a deploy and whose answer does too and is no
-"later" or "not" answer. Discord does not show who tapped, so this trusts the card as far as Discord shows it: the
-Dori listener folds only the owner's taps, and a card its own bot rewrote by hand would read the same. The record
-keeps the card text's sha256 and the bot's id, and every later check refuses a card edited since.
+release server at most 24 hours ago, whose question asks for a release (``RELEASE_ASK``, not a mere mention) and whose
+picked option is plainly a go (``affirmative``: it names the release or says go, and says no "later" or "no"; owner
+2026-12-09 "카드 답도 받게 해야지 지금까지 그래왔어"). A conditional go (Q849 "…확인되면 바로 내") is taken as a go: the caller checks the
+condition before it runs the release, and the record keeps the answer text and where the card came from. Discord does
+not show who tapped, so this trusts the card as far as Discord shows it: the Dori listener folds only the owner's
+taps, and a card its own bot rewrote by hand would read the same. The record keeps the card text's sha256 and the
+bot's id, and every later check refuses a card edited since.
 
 Nothing else about the release changes: the record still binds version, HEAD and every
 surface digest in its action hash, the tag is still signed on the workstation, and the
@@ -29,6 +32,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -48,6 +52,25 @@ DEFER: Final = re.compile(
     r"나중|다음에|미뤄|미루|보류|취소|그만|말고|말아|하지\s*마|안\s*해|않|없이|later|cancel|hold|wait|don'?t|\bnot?\b",
     re.IGNORECASE,
 )
+#: Plain "no" options DEFER does not name (review of #293: 「아니요」 「괜찮아」 「내지 마」 must never release).
+NEGATIVE: Final = re.compile(
+    r"아니|괜찮|패스|스킵|내지\s*마|안\s*내|기다려|멈춰|중단|\bno\b|nope|skip|pass|stop",
+    re.IGNORECASE,
+)
+#: A picked option without a release word must say go in so many words (whole Hangul or Latin words only).
+GO: Final = re.compile(
+    r"(?<![가-힣A-Za-z])(?:해|내|응|어|좋아|그래|바로|진행|ㅇㅇ|ㅇㅋ|오케이|ok|okay|yes|go)"
+    r"(?:요|줘|줘요|주세요|자|라|해)?(?![가-힣A-Za-z])",
+    re.IGNORECASE,
+)
+#: A card question asks for the release: a release word followed by a release verb, in a question or request.
+#: "릴리스 노트 문구 이렇게 바꿀까?" only mentions one and authorizes nothing.
+RELEASE_ASK: Final = re.compile(
+    r"(?:릴리스|릴리즈|release|배포|deploy)\s*(?:을|를|는|도|만|부터)?\s*"
+    r"(?:(?:지금|바로|언제|오늘|이제|먼저|곧)\s*)*(?:낼|내|해|할|진행|올릴|시작|cut|ship|now|go)",
+    re.IGNORECASE,
+)
+_REQUEST: Final = re.compile(r"\?|까|래|자|줘|주세요|가요")
 _LINK: Final = re.compile(
     r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/([0-9]{1,20})/([0-9]{1,20})/([0-9]{1,20})/?\Z"
 )
@@ -68,6 +91,19 @@ class Link:
     guild_id: str
     channel_id: str
     message_id: str
+
+
+def asks_release(question: str) -> bool:
+    """Whether a card question asks for a release, not merely mentions one."""
+    return RELEASE_ASK.search(question) is not None and _REQUEST.search(question) is not None
+
+
+def affirmative(answer: str) -> bool:
+    """Whether a picked card option is plainly a go: it names the release or says go, and never "later" or "no"."""
+    text = re.sub(r"^[1-9][0-9]*\.\s*", "", unicodedata.normalize("NFKC", answer).strip())
+    if DEFER.search(text) or NEGATIVE.search(text):
+        return False
+    return KEYWORD.search(text) is not None or GO.search(text) is not None
 
 
 def parse_link(url: str) -> Link:
@@ -160,13 +196,17 @@ def verify(
         picked = card_answer(card, gate_fold=str(author["id"]) in card_bots)
         if picked is None:  # verify_owner_origin took it as a folded card, so this does not happen
             raise CommandRefused("owner card answer could not be read")
-        words, answer = picked
-        if DEFER.search(answer) is not None:
+        words, answer, gate_fold = picked
+        if not asks_release(words):
+            raise CommandRefused("owner card does not ask for a release or a deploy")
+        if not affirmative(answer):
             raise CommandRefused("owner card answer does not ask for a release or a deploy")
         fields |= {
             "owner_command_kind": "card",
             "owner_command_card_sha256": _sha256(card.encode()),
             "owner_command_card_bot_id": str(author["id"]),
+            "owner_command_card_answer": answer,
+            "owner_command_card_source": "gate-fold" if gate_fold else "zzangdori-card",
         }
     elif content:
         words = content
