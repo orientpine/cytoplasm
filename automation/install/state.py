@@ -11,6 +11,7 @@ from pathlib import Path
 
 from automation.install.components import EnableUserUnit, EnsureSymlink
 from automation.install.healthcheck_probe_asset import inspect_probe
+from automation.install.libexec_assets import RELEASE_LOCK_FILE, validate_release_lock
 from automation.install.plan import (
     DirectoryState,
     EnsureDirectory,
@@ -60,6 +61,8 @@ def inspect_state(inputs: InstallInputs) -> SystemState:
 
     files: dict[Path, FileState] = {}
     for spec in inputs.files:
+        if spec.path == RELEASE_LOCK_FILE:
+            validate_release_lock(spec)
         ownership = _owner(spec.path)
         if ownership is not None and spec.path.is_file() and not spec.path.is_symlink():
             try:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import grp
 import pwd
+import stat
 from pathlib import Path
 from typing import Final
 
@@ -22,6 +23,32 @@ from automation.node_asset_renderer import render_asset
 from automation.node_config import NodeConfig
 
 RELEASE_LOCK_DIR: Final = Path("/var/lib/autophagy-release")
+RELEASE_LOCK_FILE: Final = RELEASE_LOCK_DIR / "release-converge.lock"
+
+
+def validate_release_lock(spec: FileSpec) -> None:
+    """Reject unsafe existing lock objects before the installer opens any of them."""
+    try:
+        parent = spec.path.parent.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o755:
+        raise OSError(f"unsafe release lock directory: {spec.path.parent}")
+    try:
+        lock = spec.path.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        group = grp.getgrgid(lock.st_gid).gr_name
+    except KeyError:
+        group = None
+    if (
+        not stat.S_ISREG(lock.st_mode)
+        or lock.st_uid != 0
+        or stat.S_IMODE(lock.st_mode) != spec.mode
+        or group != spec.group
+    ):
+        raise OSError(f"unsafe release lock {spec.path}: expected root:{spec.group} mode {spec.mode:04o}")
 
 #: Programs installed directly under libexec. (release source, installed name, mode)
 HELPER_SOURCES: Final = (
@@ -88,7 +115,7 @@ def libexec_files(repo_root: Path, config: NodeConfig) -> tuple[FileSpec, ...]:
     )
     # Never replace an existing inode: a running converger may hold its lock.
     placed.append(FileSpec(
-        RELEASE_LOCK_DIR / "release-converge.lock", "", 0o640, root, _ops_primary_group(config.ops_account),
+        RELEASE_LOCK_FILE, "", 0o640, root, _ops_primary_group(config.ops_account),
         create_only=True,
     ))
     return tuple(placed)

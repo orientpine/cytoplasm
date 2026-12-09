@@ -94,7 +94,7 @@ def _provision(prefix: Path, legacy: Path, authoritative: Path) -> subprocess.Co
         "  done\n"
         '  command install "${args[@]}"\n'
         "}\n"
-        "id() { command id -gn; }\n"
+        'id() { [[ "$1" == "-gn" && -n "${2:-}" ]] || return 1; command id -gn; }\n'
         "export -f install id\n"
     )
     command = " ".join(

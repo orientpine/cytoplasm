@@ -21,13 +21,16 @@
 set -euo pipefail
 
 readonly REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-eval "$(python3 "$REPO_ROOT/automation/node_config_sh.py" --print-env)"
+node_env="$(python3 "$REPO_ROOT/automation/node_config_sh.py" --print-env)"
+eval "$node_env"
+: "${NODE_OPS_ACCOUNT:?missing configured ops account}"
 readonly HELPER_PATH="${HELPER_PATH:-/usr/local/libexec/autophagy-converge-origin-main}"
 readonly HELPER_LIBDIR="${HELPER_LIBDIR:-/usr/local/libexec/autophagy-converge.d}"
 readonly RELEASE_FLOOR_PATH="${RELEASE_FLOOR_PATH:-/var/lib/autophagy/update-trust/release-floor.json}"
 readonly LEGACY_RELEASE_FLOOR="${LEGACY_RELEASE_FLOOR:-$NODE_PRIVATE_ROOT/deploy-reconcile/release-floor.json}"
 readonly RENDER_DIR="$(mktemp -d)"
-trap 'rm -rf -- "$RENDER_DIR"' EXIT
+temp_lock=""
+trap 'rm -rf -- "$RENDER_DIR"; if [[ -n "$temp_lock" ]]; then rm -rf -- "$temp_lock"; fi' EXIT
 
 log() { printf '[provision-deploy-converge] %s\n' "$*"; }
 die() { log "ERROR: $1" >&2; exit 1; }
@@ -62,6 +65,28 @@ for src in \
 done
 python3 "$REPO_ROOT/automation/node_asset_renderer.py" "$HELPER_SRC" "$RENDER_DIR/helper"
 
+# Validate the shared lock before replacing any installed helper or library.
+# It is 0640 root:<ops primary group> in a 0755 root:root directory.
+readonly LOCK_DIR="${LOCK_DIR:-/var/lib/autophagy-release}"
+readonly LOCK="$LOCK_DIR/release-converge.lock"
+lock_group="$(id -gn "$NODE_OPS_ACCOUNT")" || die "cannot resolve release lock group for $NODE_OPS_ACCOUNT"
+[[ ! -L "$LOCK_DIR" ]] || die "unsafe release lock directory $LOCK_DIR"
+if [[ ! -e "$LOCK_DIR" ]]; then
+  install -d -m 0755 -o root -g root "$LOCK_DIR"
+fi
+[[ -d "$LOCK_DIR" && -O "$LOCK_DIR" && "$(stat -c %a -- "$LOCK_DIR")" == 755 ]] \
+  || die "unsafe release lock directory $LOCK_DIR"
+if [[ ! -e "$LOCK" && ! -L "$LOCK" ]]; then
+  temp_lock="$(mktemp -d -- "$LOCK_DIR/.provision.XXXXXXXX")"
+  install -m 0640 -o root -g "$lock_group" /dev/null "$temp_lock/lock"
+  # Publish without replacing an inode another converger may already hold.
+  ln -T -- "$temp_lock/lock" "$LOCK"
+fi
+[[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
+  || die "unsafe release lock $LOCK"
+[[ "$(stat -c %G -- "$LOCK")" == "$lock_group" ]] \
+  || die "unexpected release lock group on $LOCK: expected $lock_group"
+
 install -d -m 0755 -o root -g root \
   "$(dirname "$HELPER_PATH")" "$HELPER_LIBDIR" "$HELPER_LIBDIR/automation"
 install -m 0755 -o root -g root "$SNAPSHOT_SRC" "$HELPER_LIBDIR/origin_snapshot.sh"
@@ -94,29 +119,6 @@ PY
   install -m 0644 -o root -g root "$LEGACY_RELEASE_FLOOR" "$RELEASE_FLOOR_PATH"
   log "MIGRATED release floor without deleting $LEGACY_RELEASE_FLOOR"
 fi
-
-# The two convergers share a 0640 root:<ops primary group> lock file in a
-# 0755 root:root directory, outside the ops-writable state tree.
-readonly LOCK_DIR="${LOCK_DIR:-/var/lib/autophagy-release}"
-readonly LOCK="$LOCK_DIR/release-converge.lock"
-lock_group="$(id -gn "$NODE_OPS_ACCOUNT")" || die "cannot resolve release lock group for $NODE_OPS_ACCOUNT"
-[[ ! -L "$LOCK_DIR" ]] || die "unsafe release lock directory $LOCK_DIR"
-if [[ ! -e "$LOCK_DIR" ]]; then
-  install -d -m 0755 -o root -g root "$LOCK_DIR"
-fi
-[[ -d "$LOCK_DIR" && -O "$LOCK_DIR" && "$(stat -c %a -- "$LOCK_DIR")" == 755 ]] \
-  || die "unsafe release lock directory $LOCK_DIR"
-if [[ ! -e "$LOCK" && ! -L "$LOCK" ]]; then
-  temp_lock="$(mktemp -d -- "$LOCK_DIR/.provision.XXXXXXXX")"
-  trap 'rm -rf -- "$RENDER_DIR" "$temp_lock"' EXIT
-  install -m 0640 -o root -g "$lock_group" /dev/null "$temp_lock/lock"
-  # Publish without replacing an inode another converger may already hold.
-  ln -T -- "$temp_lock/lock" "$LOCK"
-fi
-[[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
-  || die "unsafe release lock $LOCK"
-[[ "$(stat -c %G -- "$LOCK")" == "$lock_group" ]] \
-  || die "unexpected release lock group on $LOCK: expected $lock_group"
 
 install -m 0755 -o root -g root "$RENDER_DIR/helper" "$HELPER_PATH"
 

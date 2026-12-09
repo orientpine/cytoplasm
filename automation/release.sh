@@ -270,7 +270,7 @@ elif (( helper_probe_rc != 0 )); then
   if release_requires_shared_lock "$head" &&
      ! { [[ -n "$previous_tag" ]] && release_requires_shared_lock "refs/tags/$previous_tag"; }; then
     if [[ "${RELEASE_ALLOW_HELPER_DRIFT:-0}" != "1" ]]; then
-      die "HELPER-DRIFT-UNKNOWN: 첫 잠금 전환 릴리스의 새 공유 잠금과 설치 헬퍼를 확인하지 못했다" 4
+      die "HELPER-DRIFT-UNKNOWN: 첫 잠금 전환 릴리스의 새 공유 잠금과 설치 헬퍼를 확인하지 못했다 — ${helper_probe_output:0:200}" 4
     fi
     log "RELEASE_ALLOW_HELPER_DRIFT=1 — 잠금 전환 준비를 확인하지 못한 채 진행한다(샌드박스 전용)"
   fi

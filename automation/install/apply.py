@@ -17,6 +17,7 @@ from automation.install.components import EnableUserUnit, EnsureSymlink
 from automation.install.gitleaks import expected_archive_sha256, verify_archive
 from automation.install.healthcheck_probe_asset import provision_probe
 from automation.install.known_hosts import missing_known_host
+from automation.install.libexec_assets import RELEASE_LOCK_FILE, validate_release_lock
 from automation.install.plan import (
     Check,
     EnableTimer,
@@ -71,7 +72,13 @@ class SystemMutator:
                 os.chmod(spec.path, spec.mode)
                 shutil.chown(spec.path, user=spec.owner, group=spec.group)
             case EnsureFile(spec=spec):
-                self._write_file(spec.path, spec.content, spec.mode, spec.owner, spec.group)
+                is_release_lock = spec.path == RELEASE_LOCK_FILE
+                if is_release_lock:
+                    validate_release_lock(spec)
+                self._write_file(
+                    spec.path, spec.content, spec.mode, spec.owner, spec.group,
+                    exclusive=is_release_lock,
+                )
             case GenerateDeployKey():
                 self._deploy_key(action)
             case EnsurePeerAttestKey():
@@ -124,7 +131,9 @@ class SystemMutator:
             if action.name not in groups:
                 _ = self.run(("usermod", "-aG", action.name, member))
 
-    def _write_file(self, path: Path, content: str, mode: int, owner: str, group: str) -> None:
+    def _write_file(
+        self, path: Path, content: str, mode: int, owner: str, group: str, *, exclusive: bool = False,
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         temporary_path = Path(temporary)
@@ -137,7 +146,10 @@ class SystemMutator:
             shutil.chown(temporary_path, user=owner, group=group)
             if path.parent == Path("/etc/sudoers.d"):
                 _ = self.run(("visudo", "-cf", str(temporary_path)))
-            os.replace(temporary_path, path)
+            if exclusive:
+                os.link(temporary_path, path)
+            else:
+                os.replace(temporary_path, path)
         finally:
             temporary_path.unlink(missing_ok=True)
 

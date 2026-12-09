@@ -43,7 +43,7 @@ def _provision(prefix: Path, *, times: int = 1) -> subprocess.CompletedProcess[s
         "  done\n"
         '  command install "${args[@]}"\n'
         "}\n"
-        "id() { command id -gn; }\n"
+        'id() { [[ "$1" == "-gn" && -n "${2:-}" ]] || return 1; command id -gn; }\n'
         "export -f install id\n"
     )
     call = " ".join(
@@ -109,15 +109,21 @@ def test_unsafe_lock_does_not_replace_installed_helper(tmp_path: Path) -> None:
     helper = tmp_path / "usr/local/libexec/autophagy-converge-origin-main"
     helper.parent.mkdir(parents=True)
     helper.write_text("installed helper\n", encoding="utf-8")
+    libfile = helper.parent / "autophagy-converge.d" / "release_store.py"
+    libfile.parent.mkdir()
+    libfile.write_text("installed library\n", encoding="utf-8")
     lock = tmp_path / "var/lib/autophagy-release/release-converge.lock"
-    lock.parent.mkdir(parents=True, mode=0o755)
-    lock.touch(mode=0o600)
+    lock.parent.mkdir(parents=True)
+    lock.parent.chmod(0o755)
+    lock.touch()
+    lock.chmod(0o600)
 
     result = _provision(tmp_path)
 
     assert result.returncode != 0
     assert "unsafe release lock" in result.stderr
     assert helper.read_text(encoding="utf-8") == "installed helper\n"
+    assert libfile.read_text(encoding="utf-8") == "installed library\n"
 
 
 def test_the_target_sha_comes_from_update_trust_not_from_the_caller() -> None:
