@@ -17,8 +17,6 @@
 #   RELEASE_INSTALL_HELPER    default /usr/local/libexec/autophagy-install-release
 #   RELEASE_STORE_PARENT      default /srv (PARENT of autophagy-agent-releases/ +
 #                             autophagy-agent-current — the canonical runtime paths)
-#   RELEASE_CONVERGE_LOCK     default /tmp/autophagy-release-converge.lock (fixed:
-#                             a shared lock must be the same file for every caller)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -33,10 +31,9 @@ STORE_PARENT="${RELEASE_STORE_PARENT:-$NODE_SERVICE_ROOT}"
 # NOT in /tmp. The other holder of this lock is root (the reconcile timer's helper),
 # and `fs.protected_regular=2` refuses an open in a sticky, world-writable directory
 # when the file's owner differs from the opener. Measured 2026-08-01: ops had created
-# the /tmp lock first, so root could never open it and converged nothing for hours.
-LOCK_DIR="${RELEASE_CONVERGE_LOCK_DIR:-$NODE_PRIVATE_ROOT/locks}"
-LOCK="${RELEASE_CONVERGE_LOCK:-$LOCK_DIR/release-converge.lock}"
-LOCK_GROUP=autophagy
+# the old /tmp lock first. Both convergers now open a fixed, root-provisioned inode.
+readonly LOCK_DIR=/var/lib/autophagy-release
+readonly LOCK="$LOCK_DIR/release-converge.lock"
 
 log() { printf '[converge-release] %s\n' "$*" >&2; }
 
@@ -56,15 +53,10 @@ fi
 # `current` is flipped by both deploy-skill.sh and land.sh. origin_snapshot's own
 # lock is released before the command runs, so two overlapping convergences could
 # otherwise finish out of order and flip the runtime BACKWARDS onto an older sha.
-# Best effort as ops: root's provisioner owns the directory, this only covers a node
-# where it has not run yet. setgid + 007 keep the file openable by BOTH accounts.
-if [[ ! -d "$LOCK_DIR" ]]; then
-  mkdir -p "$LOCK_DIR" 2>/dev/null \
-    && chgrp "$LOCK_GROUP" "$LOCK_DIR" 2>/dev/null \
-    && chmod 2770 "$LOCK_DIR" 2>/dev/null || true
-fi
-[[ -e "$LOCK" ]] || (umask 007; : > "$LOCK") 2>/dev/null || true
-exec 9>"$LOCK"
+# --- Serialize with the privileged converger. --------------------------------
+[[ ! -L "$LOCK" && -f "$LOCK" ]] \
+  || { log "SYNC-BLOCK: missing or unsafe release lock $LOCK"; exit 4; }
+exec 9<"$LOCK" || { log "SYNC-BLOCK: cannot open release lock $LOCK"; exit 4; }
 flock -x -w 600 9 \
   || { log "SYNC-BLOCK: another release convergence is still running"; exit 5; }
 

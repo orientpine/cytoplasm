@@ -53,16 +53,9 @@ readonly ALLOWED_SIGNERS="/etc/autophagy/update-allowed-signers"
 # pre-gate but cannot erase or advance it.
 readonly RELEASE_FLOOR=/var/lib/autophagy/update-trust/release-floor.json
 readonly UPDATE_CHANNEL_STATE=$NODE_PRIVATE_ROOT/deploy-reconcile/update-channel.json
-# The same file every other caller opens. See converge-release-runtime.sh.
-#
-# NOT in /tmp. This lock is shared across accounts (this side is root, the deploy side
-# is ops) and `fs.protected_regular=2` refuses an open in a sticky, world-writable
-# directory when the file's owner differs from the opener — root included. Measured
-# 2026-08-01: the timer converged nothing for hours because ops had created
-# /tmp/autophagy-release-converge.lock first and root could never open it again.
-readonly LOCK_DIR=$NODE_PRIVATE_ROOT/locks
+# Both convergers open the same root-provisioned inode read-only.
+readonly LOCK_DIR=/var/lib/autophagy-release
 readonly LOCK="$LOCK_DIR/release-converge.lock"
-readonly LOCK_GROUP=$NODE_SERVICE_GROUP
 readonly OPS_USER=$NODE_OPS_ACCOUNT
 
 log() { printf '[converge-origin-main] %s\n' "$*" >&2; }
@@ -157,13 +150,12 @@ if python3 -I "$RELEASE_STORE" current --verify "$target" --store-root "$STORE_P
 fi
 
 # --- Serialize with every other convergence path. ----------------------------------
-# setgid on the directory so the file's group is the same whoever creates it, and 007
-# so the other account can open it. Root bypasses DAC; ops is the one that needs this.
-install -d -m 2770 -o "$OPS_USER" -g "$LOCK_GROUP" "$LOCK_DIR" \
-  || die "SYNC-BLOCK: cannot prepare lock directory $LOCK_DIR" 4
-[[ -e "$LOCK" ]] || (umask 007; : > "$LOCK") \
-  || die "SYNC-BLOCK: cannot create shared lock $LOCK" 4
-exec 9>"$LOCK"
+# Check the trusted parent before looking up the file. Never create or truncate here.
+[[ ! -L "$LOCK_DIR" && -d "$LOCK_DIR" && -O "$LOCK_DIR" && "$(stat -c %a -- "$LOCK_DIR")" == 755 ]] \
+  || die "SYNC-BLOCK: unsafe release lock directory $LOCK_DIR" 4
+[[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
+  || die "SYNC-BLOCK: missing or unsafe release lock $LOCK" 4
+exec 9<"$LOCK" || die "SYNC-BLOCK: cannot open release lock $LOCK" 4
 flock -x -w 600 9 || die "SYNC-BLOCK: another release convergence is still running" 5
 
 log "converging to $target"

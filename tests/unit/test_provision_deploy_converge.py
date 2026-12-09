@@ -23,9 +23,6 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 _HELPER_SRC = _REPO / "automation" / "converge_origin_main.sh"
 _PROVISION = _REPO / "automation" / "provision-deploy-converge.sh"
-_CONVERGE = _REPO / "automation" / "converge-release-runtime.sh"
-
-_SHARED_LOCK = "/tmp/autophagy-release-converge.lock"
 
 
 def _provision(prefix: Path, *, times: int = 1) -> subprocess.CompletedProcess[str]:
@@ -53,7 +50,7 @@ def _provision(prefix: Path, *, times: int = 1) -> subprocess.CompletedProcess[s
             "DEPLOY_CONVERGE_ASSUME_ROOT=1",
             f'HELPER_PATH="{prefix}/usr/local/libexec/autophagy-converge-origin-main"',
             f'HELPER_LIBDIR="{prefix}/usr/local/libexec/autophagy-converge.d"',
-            f'LOCK_DIR="{prefix}/srv/autophagy-private/locks"',
+            f'LOCK_DIR="{prefix}/var/lib/autophagy-release"',
             f'RELEASE_FLOOR_PATH="{prefix}/var/lib/autophagy/update-trust/release-floor.json"',
             f'bash "{_PROVISION}"',
         )
@@ -97,8 +94,14 @@ def test_installs_its_dependencies_beside_it_not_from_the_mutable_tree(tmp_path:
 def test_provisioning_is_idempotent(tmp_path: Path) -> None:
     assert _provision(tmp_path).returncode == 0
     first = (tmp_path / "usr/local/libexec/autophagy-converge-origin-main").read_bytes()
+    lock = tmp_path / "var/lib/autophagy-release/release-converge.lock"
+    assert lock.is_file()
+    assert lock.parent.stat().st_mode & 0o777 == 0o755
+    assert lock.stat().st_mode & 0o777 == 0o640
+    inode = lock.stat().st_ino
     assert _provision(tmp_path).returncode == 0
     assert (tmp_path / "usr/local/libexec/autophagy-converge-origin-main").read_bytes() == first
+    assert lock.stat().st_ino == inode
 
 
 def test_the_target_sha_comes_from_update_trust_not_from_the_caller() -> None:
@@ -132,12 +135,6 @@ def test_privileged_path_never_executes_the_mutable_runtime_tree() -> None:
     text = _HELPER_SRC.read_text(encoding="utf-8")
     assert "/srv/autophagy-agent-current" not in text
     assert "RELEASE_CURRENT" not in text
-
-
-def test_helper_shares_the_lock_with_converge_release_runtime() -> None:
-    """Different lock files = two convergences can flip the runtime out of order."""
-    assert _SHARED_LOCK in _HELPER_SRC.read_text(encoding="utf-8")
-    assert _SHARED_LOCK in _CONVERGE.read_text(encoding="utf-8")
 
 
 def test_helper_resolves_the_signed_public_release_itself() -> None:

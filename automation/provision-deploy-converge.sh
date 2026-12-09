@@ -99,8 +99,23 @@ fi
 # The shared convergence lock lives here rather than /tmp: root (this helper) and ops
 # (the deploy-side converger) must open the SAME file, and fs.protected_regular=2
 # refuses a cross-owner open in a sticky, world-writable directory. setgid so the
-# file's group is the same whoever creates it first.
-readonly LOCK_DIR="${LOCK_DIR:-/srv/autophagy-private/locks}"
-install -d -m 2770 -o ops -g autophagy "$LOCK_DIR"
+# file's group is now the ops account's primary group, with read-only access.
+readonly LOCK_DIR="${LOCK_DIR:-/var/lib/autophagy-release}"
+readonly LOCK="$LOCK_DIR/release-converge.lock"
+[[ ! -L "$LOCK_DIR" ]] || die "unsafe release lock directory $LOCK_DIR"
+if [[ ! -e "$LOCK_DIR" ]]; then
+  install -d -m 0755 -o root -g root "$LOCK_DIR"
+fi
+[[ -d "$LOCK_DIR" && -O "$LOCK_DIR" && "$(stat -c %a -- "$LOCK_DIR")" == 755 ]] \
+  || die "unsafe release lock directory $LOCK_DIR"
+if [[ ! -e "$LOCK" && ! -L "$LOCK" ]]; then
+  temp_lock="$(mktemp -d -- "$LOCK_DIR/.provision.XXXXXXXX")"
+  trap 'rm -rf -- "$RENDER_DIR" "$temp_lock"' EXIT
+  install -m 0640 -o root -g "$NODE_OPS_ACCOUNT" /dev/null "$temp_lock/lock"
+  # Publish without replacing an inode another converger may already hold.
+  ln -T -- "$temp_lock/lock" "$LOCK"
+fi
+[[ ! -L "$LOCK" && -f "$LOCK" && -O "$LOCK" && "$(stat -c %a -- "$LOCK")" == 640 ]] \
+  || die "unsafe release lock $LOCK"
 
 log "READY helper=$HELPER_PATH libdir=$HELPER_LIBDIR locks=$LOCK_DIR"

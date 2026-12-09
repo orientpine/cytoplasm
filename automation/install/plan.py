@@ -13,9 +13,10 @@ from automation.install.component_assets import (
     DirectorySpec as DirectorySpec, DirectoryState as DirectoryState,
     FileSpec as FileSpec, FileState as FileState,
 )
+from automation.install.libexec_assets import RELEASE_LOCK_DIR
+from automation.install.repair_log_key import EnsureRepairLogKey as EnsureRepairLogKey
 from automation.node_config import NodeConfig
 from automation.update_trust_state import release_floor_path
-from automation.install.repair_log_key import EnsureRepairLogKey as EnsureRepairLogKey
 
 
 CheckName: TypeAlias = Literal["hermes-gateway", "discord-readiness", "deploy-key-registration",
@@ -213,7 +214,7 @@ def _directories(config: NodeConfig) -> tuple[DirectorySpec, ...]:
         DirectorySpec(config.private_root / "runtime-logs", 0o700, ops, ops),
         DirectorySpec(config.private_root / "repair-logs", 0o700, ops, ops),
         DirectorySpec(config.private_root / "deploy-reconcile", 0o700, ops, ops),
-        DirectorySpec(config.private_root / "locks", 0o2770, ops, group),
+        DirectorySpec(RELEASE_LOCK_DIR, 0o755, root, root),
         DirectorySpec(config.deploy_checkout, 0o2750, ops, group),
         DirectorySpec(config.release_store, 0o755, root, root),
         DirectorySpec(config.skill_store, 0o755, root, root),

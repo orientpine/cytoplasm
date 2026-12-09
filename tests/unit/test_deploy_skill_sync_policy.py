@@ -275,7 +275,7 @@ def test_converge_serializes_the_install_and_flip() -> None:
     assert "flock" in converge
     # ...on a path that does not move with the caller's environment: a lock two
     # callers resolve differently is not a lock.
-    lock_line = next(line for line in converge.splitlines() if line.startswith("LOCK="))
+    lock_line = next(line for line in converge.splitlines() if line.startswith("readonly LOCK="))
     assert "TMPDIR" not in lock_line
 
 

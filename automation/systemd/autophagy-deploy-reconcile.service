@@ -69,8 +69,8 @@ BindPaths=/run/user
 # PrivateTmp=no — kept, but the original reason no longer holds and saying so matters.
 #   The shared convergence lock used to be /tmp/autophagy-release-converge.lock, and a
 #   private /tmp would have split it in two (this timer and land.sh installing out of
-#   order, flipping the runtime BACKWARDS). It now lives under /srv/autophagy-private,
-#   because /tmp could not host it at all: fs.protected_regular=2 refuses a cross-owner
+#   order, flipping the runtime BACKWARDS). It now lives under /var/lib/autophagy-release.
+#   /tmp could not host it at all: fs.protected_regular=2 refuses a cross-owner
 #   open in a sticky world-writable directory, so root could never open the lock ops
 #   had created (2026-08-01). The setting stays so this timer's temp behaviour is
 #   identical to the ops-side converger — one less difference between the two paths.
@@ -80,8 +80,7 @@ BindPaths=/run/user
 #   converge helper; with it set the timer would run every two minutes and be unable
 #   to converge anything, quietly.
 PrivateTmp=no
-# The lock directory is listed too: it is writable today (no ProtectSystem here), but
-# a later `ProtectSystem=strict` would otherwise break convergence silently.
+# The lock is opened read-only; it does not need a writable unit path.
 #
 # The resident mirror is listed for that same reason and no other. Converging the
 # release builds a DETACHED snapshot worktree, so it never moves that checkout's HEAD —
@@ -90,7 +89,7 @@ PrivateTmp=no
 # 07-29..08-03). The tick fast-forwards it only on the shared `mirror-behind` verdict and
 # only once prod has already reached origin/main; a dirty or ahead checkout is never
 # touched, because that work exists nowhere else.
-ReadWritePaths=$NODE_PRIVATE_ROOT/deploy-reconcile $NODE_PRIVATE_ROOT/locks $NODE_DEPLOY_CHECKOUT
+ReadWritePaths=$NODE_PRIVATE_ROOT/deploy-reconcile $NODE_DEPLOY_CHECKOUT
 
 [Install]
 WantedBy=multi-user.target

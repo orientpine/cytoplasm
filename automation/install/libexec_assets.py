@@ -15,9 +15,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
-from automation.install.plan import FileSpec
+from automation.install.component_assets import FileSpec
 from automation.node_asset_renderer import render_asset
 from automation.node_config import NodeConfig
+
+RELEASE_LOCK_DIR: Final = Path("/var/lib/autophagy-release")
 
 #: Programs installed directly under libexec. (release source, installed name, mode)
 HELPER_SOURCES: Final = (
@@ -73,4 +75,9 @@ def libexec_files(repo_root: Path, config: NodeConfig) -> tuple[FileSpec, ...]:
         )
         for relative, name, mode in CONVERGE_HELPERS
     )
+    # Never replace an existing inode: a running converger may hold its lock.
+    placed.append(FileSpec(
+        RELEASE_LOCK_DIR / "release-converge.lock", "", 0o640, root, config.ops_account,
+        create_only=True,
+    ))
     return tuple(placed)

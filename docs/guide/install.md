@@ -347,7 +347,7 @@ python3 -m automation.install \
 INSTALL PLAN
 01. account agent home=/home/agent
 ...
-09. directory /srv/autophagy-private/locks owner=ops:autophagy mode=2770
+09. directory /var/lib/autophagy-release owner=root:root mode=0755
 ...
 25. peer-attest-key private=/home/peer/.ssh/peer_attest_ed25519 public=/etc/autophagy/peer-attest-peer.pub owner=peer ... private-content=never-printed
 26. check hermes-gateway
