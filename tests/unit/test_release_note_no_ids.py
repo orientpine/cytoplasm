@@ -8,12 +8,42 @@ v2.7.63·v2.7.64 의 GitHub Release 본문 「배포 묶음 전체」에 스위�
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 import test_release_sh as shell
 from automation import release_notes
 
 _ID = "111111111111111111"
+_LIB = Path(__file__).resolve().parents[2] / "automation/release_tag_lib.sh"
+
+
+def _id_free(path: Path) -> subprocess.CompletedProcess[str]:
+    script = f'set -euo pipefail; source "{_LIB}"; release_note_id_free "$1"; echo PASSED'
+    return subprocess.run(
+        ("bash", "-c", script, "bash", str(path)), capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize(("text", "passed"), [("- `fault-channel`\n", True), (f"- {_ID}\n", False)])
+def test_the_id_check_runs_under_errexit(tmp_path: Path, text: str, passed: bool) -> None:
+    note = tmp_path / "note.md"
+    _ = note.write_text(text)
+
+    result = _id_free(note)
+
+    assert ("PASSED" in result.stdout) is passed, result.stderr
+    assert _ID not in result.stderr
+
+
+def test_an_unreadable_note_fails_the_id_check_closed(tmp_path: Path) -> None:
+    result = _id_free(tmp_path / "missing.md")
+
+    assert result.returncode != 0
+    assert "PASSED" not in result.stdout
+    assert "RELEASE-NOTE-DISCORD-ID" in result.stderr
 
 
 def test_the_saved_detail_names_switches_without_their_values(tmp_path: Path) -> None:
