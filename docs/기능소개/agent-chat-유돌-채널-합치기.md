@@ -86,3 +86,9 @@ ops 수리 카드는 정책 v8의 요청별 승인 스레드다.
 이제 그런 거부가 다른 이유로 나도 그 카드만 `BINDING-REFUSED` 로 건너뛰고 나머지 카드는 처리한다(회차는 실패로 남아 고장 원장에 잡힌다).
 옛 채널을 지우기 전 `channel_move pending` 은 형이 이미 ✅/⛔ 한 카드를 빼고 센다 — 사람 사용자에겐 Discord 가 `bot` 칸을 주지 않는데
 `bot is False` 로 비교해 형 반응을 못 보던 것을 고쳤다.
+
+**운영 노트**: 옛 채널(예: `#yoodori`, 옛 `#agent-chat`)은 지우지 말고 📦 보관만 한다. 옛 채널을 지우기 전에는 반드시
+`python3 -m automation.interop.channel_move pending --old <옛 채널 id>` 가 `CHANNEL-MOVE-PENDING count=0` 인지 확인한다 —
+남은 미결 카드는 그 옛 스레드에서만 끝나므로, 채널을 지우면 그 카드에 닿을 수 없다. 옛 agent chat 으로 받는 채널은 이 설치가
+설정에 기록한 값(interop `agent_chat_channel_id`·`agent_chat_channel_id_before_release`·override 중 지금 채널이 아닌 것)뿐이며
+다른 채널 아래 스레드는 그대로 거부된다(`tests/unit/test_agent_chat_move_drain.py`).
