@@ -80,7 +80,7 @@ def test_timer_runner_posts_only_the_human_line_of_the_minutes_job(
     assert '"provider"' in kept, "JSON 은 형 글에서만 빠지고 내부 출력 기록에는 남는다"
 
 
-def test_timer_runner_sends_warning_lines_to_pair_and_the_rest_to_owner(
+def test_timer_runner_counts_warning_lines_in_the_fault_inbox_and_sends_the_rest_to_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home, job = _home(tmp_path, f"print({HUMAN[2]!r})\nprint({MACHINE[2]!r})\n")
@@ -91,7 +91,8 @@ def test_timer_runner_sends_warning_lines_to_pair_and_the_rest_to_owner(
     assert cron_timer_run.run(home, job) == 0
 
     assert ("fixture-token", "222", HUMAN[2]) in sent
-    assert [target for _, target, body in sent if "경고를 남겼어요" in body] == ["333"]
+    assert [target for _, target, _ in sent] == ["222"], "경고는 어느 채널에도 올리지 않는다"
+    assert (home / ".hermes" / "state" / "zz-alerts" / "open.json").exists(), "고장 원장에 센다"
     assert not any(owner_text.findings(line) for *_, body in sent for line in body.splitlines()), "코드 줄은 출력 기록에만"
     kept = next((home / ".hermes" / "cron-timers" / "output" / "m-watch").glob("*.txt")).read_text()
     assert MACHINE[2] in kept

@@ -182,5 +182,8 @@ def main(argv: Sequence[str] | None = None, *, run_child: ChildRun = _child) -> 
     else:
         print(report.render_text(account, role, findings))
     if args.notify:
-        print(alarm.run_alarm(account, findings, home=home, now=datetime.now().astimezone()))
+        from automation.notice_bot import fault_channel
+
+        print(alarm.run_alarm(account, findings, home=home, now=datetime.now().astimezone(),
+                              inbox=fault_channel(home) is not None))
     return _worst(findings)

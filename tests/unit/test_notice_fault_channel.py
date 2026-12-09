@@ -42,7 +42,7 @@ def test_fault_override_preserves_owner_target_and_sender(routing):
 
 @pytest.mark.parametrize("fault", [PAIR, None])
 @pytest.mark.parametrize("rc", [0, 1])
-def test_timer_failure_uses_pair_but_success_keeps_owner(routing, fault, rc):
+def test_timer_failure_goes_to_the_inbox_but_success_keeps_owner(routing, fault, rc):
     # Given: an installation with or without fault routing.
     path = routing / notice_bot.OVERRIDE
     payload = {"token": TOKEN, "channel_id": OWNER}
@@ -55,8 +55,11 @@ def test_timer_failure_uses_pair_but_success_keeps_owner(routing, fault, rc):
         routing, Job("sample", "* * * * *", "sample.py", (), "discord"), rc, "sample",
         send=lambda *args: sent.append(args),
     )
-    # Then: only failures take the fault destination.
-    assert sent[0][:2] == (TOKEN, PAIR if rc and fault else OWNER)
+    # Then: with a fault destination a failure posts nothing (it is counted in the fault inbox); else the owner gets it.
+    if rc and fault:
+        assert sent == []
+    else:
+        assert sent[0][:2] == (TOKEN, OWNER)
 
 
 @pytest.mark.parametrize("caller", ["healthcheck", "doctor", "attachment"])
@@ -125,7 +128,7 @@ def test_release_plan_binds_fault_destination_and_one_card_line(monkeypatch, cap
     spec = replace(_spec(), surface_digests=tuple(map(tuple, after["surface_digests"])))
     old = replace(spec, surface_digests=tuple(map(tuple, baseline["surface_digests"])))
     assert spec.action_hash() != old.action_hash()
-    assert spec.render().count("고장 알림은 #dori-pair 로(유돌 먼저)") == 1
+    assert spec.render().count("고장 알림: 정기 작업·doctor는 짱돌 받은편지함으로, 나머지는 #dori-pair 로") == 1
     assert "fault-channel:" not in json.dumps(before)
 
 

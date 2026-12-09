@@ -109,9 +109,23 @@ def _save(path: Path, problems: Mapping[str, str], now: datetime) -> None:
     _ = tmp.replace(path)
 
 
+def to_inbox(account: str, findings: Sequence[Finding], *, home: Path, now: datetime) -> str:
+    """고장 목적지가 있는 설치: 채널 글 대신 비통과 항목마다 `fault_inbox` 문제 한 건, 통과하면 닫는다."""
+    from automation import fault_inbox
+
+    action = f"sudo -n -u {account} -H sh -c '{DOCTOR_COMMAND}'"
+    issues = [fault_inbox.Issue("doctor", f.key, f"{account} {WORD[f.status]} · {f.label}: {f.detail}", action)
+              for f in findings if f.status is not Status.PASS]
+    events = fault_inbox.sync(home, "doctor", issues, now)
+    return f"DOCTOR-ALARM-INBOX events={','.join(events) or 'none'}"
+
+
 def run_alarm(
     account: str, findings: Sequence[Finding], *, home: Path, now: datetime, send: Send = _send,
+    inbox: bool = False,
 ) -> str:
+    if inbox:
+        return to_inbox(account, findings, home=home, now=now)
     path = state_path(home)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (path.parent / "alarm.lock").open("a") as lock:

@@ -7,7 +7,8 @@ Hermes 가 하던 것(노드 `cron/scheduler.py::_run_job_script`)을 그대로 
 
 `--deliver discord` 면 Hermes 의 `deliver=discord` 와 같이 비어 있지 않은 stdout 을 Hermes 홈 채널
 (`~/.hermes/.env` 의 `DISCORD_HOME_CHANNEL_THREAD_ID` → `DISCORD_HOME_CHANNEL`)로 보내고, 실패하면 실패 한 줄을
-보낸다. 실패는 `notice_bot.fault_channel`이 있으면 페어 채널로 보낸다.
+보낸다. 고장 목적지(`notice_bot.fault_channel`)가 정해진 설치는 실패·경고를 채널에 올리지 않고
+`fault_inbox` 원장에 문제 한 건으로 적는다(짱돌 받은편지함으로 가서 고침 레인이 열린다).
 성공한 실행의 stdout 은 형 채널로 가기 전에 `interop.owner_text` 규칙으로 가른다(형 지시 2026-10-20
 00:10 KST): JSON 결과 줄은 아래 출력 폴더(내부 로그)에만 남고, 진단·경고 줄(표식 코드·종료코드·경로)은
 페어 채널로 가며, 형에게는 사람 말 줄만 간다. 페어 채널이 없는 설치는 JSON 줄만 빼고 지금처럼 홈 채널로
@@ -212,14 +213,14 @@ def alert_text(job: Job, found: Trouble | None, state: dict[str, object], now: d
     fail = found.kind.startswith("fail")
     if state.get("kind") != found.kind or not state.get("sent_at"):
         head = f"⚠️ {name}가 {'실패했어요' if fail else '경고를 남겼어요'}: {found.reason}."
-        tail = ("다음 실행에서 다시 시도하고, 유돌이 살펴봐요(안 되면 짱도리에게 넘겨요). "
+        tail = ("다음 실행에서 다시 시도해요. "
                 f"같은 {'실패' if fail else '경고'}는 정상이 될 때까지 6시간마다 한 번만 알려요.")
         return f"{head}\n{tail}"
     if now - _when(state.get("sent_at"), now) < REALERT:
         return ""
     lasted = _span(now - _when(state.get("since"), now))
     return (f"⚠️ {name}가 아직 {'실패' if fail else '경고'} 중이에요({lasted}째, {count}번 연속): {found.reason}.\n"
-            "유돌이 살펴보는 중이고, 정상이 되면 바로 알려요.")
+            "정상이 되면 바로 알려요.")
 
 
 def _next_state(found: Trouble | None, state: dict[str, object], now: datetime, posted: bool) -> dict[str, object] | None:
@@ -234,46 +235,68 @@ def _next_state(found: Trouble | None, state: dict[str, object], now: datetime, 
             "sent_at": stamp if posted else (state.get("sent_at") if same else None)}
 
 
+def _to_inbox(home: Path, job: Job, found: Trouble | None, now: datetime) -> None:
+    """고장 목적지가 있는 설치: 채널 글 대신 `fault_inbox` 에 문제 한 건(연속 두 번째 실패부터 연다)."""
+    from automation import fault_inbox
+    from automation.cron_timer import unit_names
+
+    if found is None:
+        event = fault_inbox.clear(home, "cron", job.name, now)
+    else:
+        what = "실패" if found.kind.startswith("fail") else "경고"
+        account = home.name
+        action = (f"sudo -n -u {account} -H env XDG_RUNTIME_DIR=/run/user/$(id -u {account}) "
+                  f"journalctl --user -u {unit_names(job.name)[0]} -n 80 --no-pager")
+        issue = fault_inbox.Issue("cron", job.name, f"정기 작업 {what}: {found.reason}", action)
+        event = fault_inbox.observe(home, issue, now, open_after=2)
+    if event is not None:
+        print(f"CRON-TIMER-FAULT-INBOX name={job.name} event={event}", flush=True)
+
+
 def deliver(home: Path, job: Job, rc: int, text: str, send: Send | None = None,
             now: datetime | None = None) -> str:
     """Hermes `deliver=discord` 와 같은 자리로 보낸다. 보낸 것이 없으면 "", 보냈으면 "sent".
 
     실패·경고는 `alert_text` 가 정한 때만 올리고, 쉬는 실행에는 `CRON-TIMER-ALERT-HELD` 를 journal 에 남긴다.
+    고장 목적지가 있는 설치는 실패·경고를 올리지 않고 `fault_inbox` 에 적는다(`_to_inbox`).
     """
     from automation.interop.owner_text import split
 
-    moment = now or datetime.now(UTC)
-    body = text.strip()
-    state = _alert_state(home, job.name)
-    if rc == 0 and (not body or body in SILENT) and not state:
-        return ""
-    names = ("DISCORD_BOT_TOKEN", "DISCORD_HOME_CHANNEL", "DISCORD_HOME_CHANNEL_THREAD_ID")
-    found = {**_env_file(home / ".env.secrets", names), **_env_file(home / ".hermes" / ".env", names)}
     from automation.notice_bot import fault_channel, notice_channel, resolve_token
 
-    token = resolve_token(home=home, environ={**found, **{key: value for key, value in os.environ.items() if value}})
-    target = found.get("DISCORD_HOME_CHANNEL_THREAD_ID") or found.get("DISCORD_HOME_CHANNEL", "")
-    target = notice_channel(home) or target
-    fault = fault_channel(home)
-    if rc != 0:
-        target = fault or target
-    if not token or not target.isdigit():
-        raise TimerError(4, "no Discord token or home channel for deliver=discord")
-    post = send or _discord_send
+    moment = now or datetime.now(UTC)
+    body = text.strip()
+    inbox = fault_channel(home) is not None
+    state = {} if inbox else _alert_state(home, job.name)
+    if rc == 0 and (not body or body in SILENT) and not state:
+        if inbox:
+            _to_inbox(home, job, None, moment)
+        return ""
     view = split("" if body in SILENT else body)
     if rc != 0:
         found: Trouble | None = trouble(job, rc, [*view.diagnostics, *view.owner.splitlines()])
         body = ""
-    elif fault and view.diagnostics:
+    elif inbox and view.diagnostics:
         found, body = trouble(job, 0, view.diagnostics), view.owner
     else:
-        found, body = None, view.owner if fault else view.without_data
-    alert = alert_text(job, found, state, moment)
+        found, body = None, view.owner if inbox else view.without_data
+    if inbox:
+        _to_inbox(home, job, found, moment)
+        if not body:
+            return ""
+    names = ("DISCORD_BOT_TOKEN", "DISCORD_HOME_CHANNEL", "DISCORD_HOME_CHANNEL_THREAD_ID")
+    env = {**_env_file(home / ".env.secrets", names), **_env_file(home / ".hermes" / ".env", names)}
+    token = resolve_token(home=home, environ={**env, **{key: value for key, value in os.environ.items() if value}})
+    target = notice_channel(home) or env.get("DISCORD_HOME_CHANNEL_THREAD_ID") or env.get("DISCORD_HOME_CHANNEL", "")
+    if not token or not target.isdigit():
+        raise TimerError(4, "no Discord token or home channel for deliver=discord")
+    post = send or _discord_send
+    alert = "" if inbox else alert_text(job, found, state, moment)
     if alert:
-        post(token, fault or target, alert)
-    elif found is not None:
+        post(token, target, alert)
+    elif found is not None and not inbox:
         print(f"CRON-TIMER-ALERT-HELD name={job.name} kind={found.kind}", flush=True)
-    if found is not None or state:
+    if not inbox and (found is not None or state):
         _save_alert(home, job.name, _next_state(found, state, moment, bool(alert)))
     if body:
         post(token, target, body)
