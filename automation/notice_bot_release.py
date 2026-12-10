@@ -83,11 +83,11 @@ def deploy(repo: Path, host: str, runtime: str, head: str, digest: str, channel:
     if fault != "off":
         fault_surface(fault)
         if digest == "off":
-            raise ValueError("fault channel requires YooDori notice bot")
+            raise ValueError("fault channel requires the notice-bot switch")
     if release != "off":
         release_surface(release)
         if digest == "off":
-            raise ValueError("release notice channel requires YooDori notice bot")
+            raise ValueError("release notice channel requires the notice-bot switch")
     payload = ""
     if digest != "off":
         token = source_token(Path.home())

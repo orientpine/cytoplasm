@@ -19,6 +19,8 @@ from automation.node_config import NodeConfig, NodeConfigError, load_node_config
 TOKEN_KEY: Final = "DISCORD_BOT_TOKEN"
 OVERRIDE: Final = ".hermes/notice-bot.json"
 NOTICE: Final = "발신 봇: 도리 알림 봇(덮어씀)"
+# Frozen legacy approval-surface name: stored approvals bind it, so it stays even though the host flag is now
+# `zzangdori` (#309). Renaming it is a separate, approval-breaking change.
 SURFACE: Final = "notice-bot:yoodori"
 CARD_LINE: Final = "발신 봇 바꾸기: 노드 알림·승인 카드를 도리 알림 봇으로 보냄(Agent·Peer·Ops 봇은 아무것도 보내지 않음)"
 FAULT_PREFIX: Final = "fault-channel:"
