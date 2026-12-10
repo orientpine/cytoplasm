@@ -17,12 +17,11 @@ def test_release_shell_installs_secret_only_after_exact_authorization(tmp_path, 
     repo, env = _host(tmp_path, "stopped")
     home = Path(env["HOME"])
     flags = home / ".hermes/release-flags"
-    (flags / "notice-bot").write_text("yoodori")
+    (flags / "notice-bot").write_text("zzangdori")
     (flags / "yoodori-channel").write_text(CHANNEL)
-    helper = home / ".local/bin/yoodori-do"
-    helper.parent.mkdir(parents=True)
-    helper.write_text("#!/bin/sh\nprintf '%s\\n' 'DORI_DISCORD_TOKEN=" + VALUE + "'\n")
-    helper.chmod(0o755)
+    own = home / ".dori/dori.env"
+    own.parent.mkdir(parents=True)
+    own.write_text("DORI_DISCORD_TOKEN=" + VALUE + "\n")
     authorization = repo / "automation/release_approval_remote.sh"
     authorization.write_text(
         '#!/bin/bash\nprintf "authorize %s\\n" "$*" >> "$CALLS"\n'

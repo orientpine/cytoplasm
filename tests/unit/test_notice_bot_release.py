@@ -18,7 +18,7 @@ from tests.unit.test_yoodori_override_sandbox import _visible
 DIGEST = sha256(VALUE.encode()).hexdigest()
 
 
-@pytest.mark.parametrize("value", [b"", b"yoodori\n", b"YOODORI", b" yoodori"])
+@pytest.mark.parametrize("value", [b"", b"yoodori\n", b"YOODORI", b" yoodori", b"zzangdori\n", b"ZZANGDORI"])
 def test_switch_refuses_nonliteral_values(tmp_path, value):
     flag = tmp_path / ".hermes/release-flags/notice-bot"
     flag.parent.mkdir(parents=True)
@@ -34,15 +34,53 @@ def test_absent_switch_does_not_read_secret(tmp_path, monkeypatch):
     assert release.switch_digest(tmp_path) == "off"
 
 
-def test_source_stays_in_capture_not_command_or_log(tmp_path, monkeypatch, capsys):
-    calls = []
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, f"DORI_DISCORD_TOKEN='{VALUE}'\n", "")
-    monkeypatch.setattr(release.subprocess, "run", run)
-    assert release.source_token(tmp_path) == VALUE
-    assert VALUE not in repr(calls)
+def _switch(home, value: bytes) -> None:
+    flag = home / ".hermes/release-flags/notice-bot"
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_bytes(value)
+
+
+def _no_subprocess(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("the release host reads its own credential: no sudo, no account wrapper")
+    monkeypatch.setattr(release.subprocess, "run", forbidden)
+
+
+def test_zzangdori_switch_reads_the_release_hosts_own_dori_env(tmp_path, monkeypatch, capsys):
+    # Given: the host's own ~/.dori/dori.env among its other keys, and no subprocess allowed.
+    _switch(tmp_path, b"zzangdori")
+    env = tmp_path / ".dori/dori.env"
+    env.parent.mkdir()
+    env.write_text(f"DORI_DISCORD_GUILD=1\nexport DORI_DISCORD_TOKEN='{VALUE}'\nDORI_DISCORD_CHANNEL=2\n")
+    _no_subprocess(monkeypatch)
+    # When / Then: only the digest leaves, nothing is printed.
+    assert release.switch_digest(tmp_path) == DIGEST
     assert capsys.readouterr().out == ""
+
+
+def test_retired_yoodori_switch_is_refused_with_guidance_before_any_read(tmp_path, monkeypatch, capsys):
+    # Given: the old switch value; reading a credential at all would be the failure.
+    _switch(tmp_path, b"yoodori")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(release, "source_token", lambda home: pytest.fail("a retired switch must not read"))
+    _no_subprocess(monkeypatch)
+    # When
+    rc = release.main(["digest"])
+    # Then
+    err = capsys.readouterr().err
+    assert rc == 4
+    assert "NOTICE-BOT-REFUSED reason=yoodori-switch-retired" in err
+    assert "zzangdori" in err
+
+
+def test_missing_own_dori_env_refuses(tmp_path, monkeypatch, capsys):
+    # Given
+    _switch(tmp_path, b"zzangdori")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _no_subprocess(monkeypatch)
+    # When / Then
+    assert release.main(["digest"]) == 4
+    assert "NOTICE-BOT-REFUSED reason=source-or-transport" in capsys.readouterr().err
 
 
 def test_plan_and_card_bind_only_digest(monkeypatch, capsys):
