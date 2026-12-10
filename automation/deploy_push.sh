@@ -82,7 +82,7 @@ fi' < "$source"
 #: 종료코드 2(찾지 못함)뿐이다 — sssd·LDAP 조회 실패 같은 다른 코드는 없음이 아니다. deploy_all 의 P5 단계와
 #: 같은 판정이다. 배포기마다 한 번만 묻는다. 호출자는 `host` 와 node_config_sh 의 NODE_* 를 둔 상태여야 한다.
 #: 캐시는 이 파일을 source 할 때 비운다 — 부모 환경에서 물려받은 값이 노드 확인을 건너뛰게 하지 않는다.
-_DEPLOY_PEER_GONE=""
+unset _DEPLOY_PEER_GONE
 peer_gone() {
   if [[ -z "${_DEPLOY_PEER_GONE:-}" ]]; then
     _DEPLOY_PEER_GONE=no
