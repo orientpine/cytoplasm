@@ -71,20 +71,22 @@ def _stale_key() -> None:
     assert notify_stale_key(StaleTrustKey(**values), "신뢰 키 경고")
 
 
-@pytest.mark.parametrize("producer", [_healthcheck, _doctor, _meeting, _stale_key],
-                         ids=["healthcheck", "doctor", "meeting", "trust-key"])
-def test_fault_notice_reaches_the_pair_channel_in_report_shape(sent, monkeypatch, producer) -> None:
-    monkeypatch.setattr(healthcheck_notify, "SUSTAIN_SECONDS", healthcheck_notify.SUSTAIN_SECONDS)
+@pytest.mark.parametrize("producer", [_doctor, _meeting, _stale_key], ids=["doctor", "meeting", "trust-key"])
+def test_fault_notice_reaches_the_pair_channel_in_report_shape(sent, producer) -> None:
     producer()
     assert [post[1] for post in sent] == [PAIR]
     _assert_report_shape(sent[0][2])
 
 
-def test_healthcheck_names_the_failing_check_in_a_sentence(sent, monkeypatch) -> None:
+def test_healthcheck_fault_goes_to_the_inbox_naming_the_check(sent, monkeypatch, tmp_path) -> None:
+    from automation import fault_inbox
+
     monkeypatch.setattr(healthcheck_notify, "SUSTAIN_SECONDS", healthcheck_notify.SUSTAIN_SECONDS)
     _healthcheck()
-    body = sent[0][2]
-    assert "node release fully deployed" in body and "신규 실패:" not in body
+    # 2026-12-10 형 "이거 여기 왜떠?": a configured fault destination never gets a healthcheck post.
+    assert sent == []
+    row = json.loads(fault_inbox.ledger_path(tmp_path).read_text().splitlines()[0])
+    assert (row["kind"], row["name"]) == ("fault-open", "node release fully deployed")
 
 
 def test_meeting_notice_carries_no_warning_code(sent) -> None:

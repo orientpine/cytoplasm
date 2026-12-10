@@ -81,7 +81,14 @@ def test_fault_producers_use_pair_with_legacy_fallback(routing, monkeypatch, cal
         assert syncer.retry.notify_exhausted("synthetic-fault")
     else:
         assert alarm._send("synthetic-fault", None)
-    # Then: a configured pair receives the fault with the YooDori credential.
+    # Then: a configured healthcheck fault goes to the lead's fault inbox, not a channel;
+    # other configured producers still reach the pair with the YooDori credential.
+    if caller == "healthcheck" and configured:
+        from automation import fault_inbox
+
+        assert sent == []
+        assert '"kind": "fault-open"' in fault_inbox.ledger_path(routing).read_text()
+        return
     assert sent[0][:2] == (TOKEN, PAIR if configured else OWNER)
 
 

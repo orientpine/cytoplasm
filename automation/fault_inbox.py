@@ -3,7 +3,7 @@
 형 지시(2026-12-09 #dori-pair): 정기 작업 실패 알림·doctor 점검 결과 알림을 "이거 없애고 개선 기능으로
 대체해". 도리가 짱돌 하나로 합쳐져 페어 채널에서 다른 도리가 받아 고치던 흐름이 없어졌다. 그래서
 고장 목적지(`notice_bot.fault_channel`)가 정해진 설치에서는 정기 작업(`cron_timer_run`)과 doctor 알람
-(`doctor.alarm`)이 페어 채널에 글을 올리지 않고 이 원장에 사건만 적는다. 짱돌 쪽 다리(dori-tools bridge)가
+(`doctor.alarm`), 헬스체크(`healthcheck_notify`, ops 계정)가 페어 채널에 글을 올리지 않고 이 원장에 사건만 적는다. 짱돌 쪽 다리(dori-tools bridge)가
 이 파일을 읽어 리드 받은편지함에 넣고, 고침 레인을 연다.
 
 원장 `~/.hermes/state/zz-alerts/faults.jsonl`(0600, 덧붙이기만)의 한 줄은 사건 하나다:
