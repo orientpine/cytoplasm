@@ -111,9 +111,12 @@ def test_timer_runner_without_pair_channel_keeps_the_legacy_destination(
     assert sent == [("fixture-token", "222", MACHINE[2])], "경고는 없애지 않고 JSON 만 빠진다"
 
 
-def test_owner_notice_trims_machine_lines_and_forwards_diagnostics_to_pair(
-    monkeypatch: pytest.MonkeyPatch,
+def test_owner_notice_moves_diagnostics_to_the_fault_inbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    from automation import fault_inbox
+
+    monkeypatch.setenv("HOME", str(tmp_path))
     posted: list[tuple[str, str]] = []
     monkeypatch.setattr(owner_notice, "resolve_token", lambda *a: "fixture-token")
     monkeypatch.setattr(owner_notice, "fault_channel", lambda: "333")
@@ -123,7 +126,8 @@ def test_owner_notice_trims_machine_lines_and_forwards_diagnostics_to_pair(
 
     assert owner_notice.notify_owner("\n".join([HUMAN[4], MACHINE[4], MACHINE[5]])) is True
 
-    assert posted == [("333", "\n".join([HUMAN[4], MACHINE[4], MACHINE[5]]))], "경고 코드가 든 통지는 통째 페어로"
+    assert posted == [], "경고 코드가 든 통지는 어떤 채널에도 가지 않는다(2026-12-10)"
+    assert MACHINE[4].split()[0] in fault_inbox.ledger_path(tmp_path).read_text(), "통째 짱돌 받은편지함 원장으로"
 
 
 def test_owner_notice_drops_json_result_lines(monkeypatch: pytest.MonkeyPatch) -> None:

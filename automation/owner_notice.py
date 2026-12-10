@@ -173,6 +173,23 @@ def send_notice_files(token: str, channel_id: str, body: str, files: Sequence[Pa
         send_notice(token, channel_id, rest)
 
 
+def _to_fault_inbox(body: str | None, message: OwnerMessage | None, attachments: Sequence[Path]) -> bool:
+    """고장 통지를 채널 대신 이 계정의 고장 원장에 한 줄로 적는다. 발신자 이름은 실행 스크립트다."""
+    from datetime import UTC, datetime
+
+    from automation import fault_inbox
+
+    text = f"{message.subject}: {message.fact}" if message is not None else (body or "")
+    if not text.strip():
+        print("[owner-notice] NOTIFY-FAILED: empty fault notice", file=sys.stderr)
+        return False
+    if attachments:
+        text += f" (첨부 {len(attachments)}개는 노드에 남음: {', '.join(path.name for path in attachments)})"
+    fault_inbox.notice(Path.home(), Path(sys.argv[0]).stem or "notice", text, datetime.now(UTC))
+    print("[owner-notice] NOTIFY-FAULT-INBOX", file=sys.stderr)
+    return True
+
+
 def notify_owner(
     content: str | None = None, *, notice: str | None = None, message: OwnerMessage | None = None,
     attachments: Sequence[Path] = (), fault: bool = False, release: bool = False,
@@ -185,7 +202,9 @@ def notify_owner(
     `attachments=` 는 구매 검토처럼 초안 파일을 함께 올리는 통지용이다. 목적지 규칙·최선노력·
     실패 마커는 첨부가 있든 없든 같다 — 첨부 때문에 발신자가 자기 전송을 갖게 두면 목적지
     규칙이 두 벌이 되고, 드리프트하는 쪽은 언제나 둘째 사본이다(ON-2/ON-3).
-    `fault=True`는 release가 정한 페어 채널을 우선한다. 미설정은 기존 목적지 그대로다.
+    `fault=True`는 release가 고장 목적지를 정한 설치에서 어떤 채널에도 올리지 않고 짱돌 받은편지함 원장
+    (`fault_inbox.notice`)에 적는다(형 2026-12-10 #dori-pair "이거 여기 왜떠?"). 경고 코드가 든 통지를 형 채널에서
+    빼내는 이동도 같은 원장으로 간다. 미설정은 기존 목적지 그대로다.
     `release=True`는 릴리스 적용 안내 한 줄만 쓴다: release가 정한 적용 안내 채널로 보내고,
     형 채널 규칙(데이터 줄 빼기·진단은 페어로)은 그대로다. 미설정은 기존 목적지 그대로다.
     RETAINED: content: str 계약의 영구 예외는 calendar_confirm.send_owner_dm, approval_reminder._PointerSender,
@@ -202,41 +221,45 @@ def notify_owner(
     """
 
     try:
+        body = content if content is not None else notice
+        if body is None or (notice is not None and content is not None and notice != content):
+            print("[owner-notice] NOTIFY-FAILED: TypeError", file=sys.stderr)
+            return False
+        from automation.interop.owner_text import split
+
+        # 형 채널에는 사람 말만(형 지시 2026-10-20 00:10 KST). 고장 목적지가 있으면 고장 통지와 경고 코드가 든
+        # 통지는 통째 짱돌 받은편지함으로 — 토큰·채널 설정과 상관없이 어떤 채널에도 가지 않는다.
+        fault_target = fault_channel()
+        if fault_target and fault:
+            return _to_fault_inbox(body, message, attachments)
+        if fault_target:
+            draft = body
+            if message is not None:
+                from automation.interop.owner_message import Ref, render
+
+                draft = render(message, destination=Ref(scope="channel", space="unknown", channel_id=fault_target))
+            if split(draft).diagnostics:
+                return _to_fault_inbox(draft, message, attachments)
         token = resolve_token()
-        fault_target = fault_channel() if fault else None
         release_target = release_channel() if release and not fault else None
-        if not token or not (fault_target or release_target or owner_notice_channel() or _config_owner_id()):
+        if not token or not (release_target or owner_notice_channel() or _config_owner_id()):
             print(
                 "[owner-notice] NOTIFY-UNCONFIGURED: owner credential missing, notice not sent",
                 file=sys.stderr,
             )
             return False
-        body = content if content is not None else notice
-        if body is None or (notice is not None and content is not None and notice != content):
-            print("[owner-notice] NOTIFY-FAILED: TypeError", file=sys.stderr)
-            return False
         # 채널이 지정되면 그 채널로만 — DM 폴백 없음("해당 채널에서만"이 요구다).
-        channel_id = fault_target or release_target or resolve_notice_target(token)
+        channel_id = release_target or resolve_notice_target(token)
         if message is not None:
-            from automation.interop.owner_message import Ref, render, render_report
+            from automation.interop.owner_message import Ref, render
 
-            # 페어 채널은 사람처럼 한 줄(리드 Q304) — 칸 형식 봉투는 형 채널 판본에만 남는다.
-            shape = render_report if fault_target else render
-            body = shape(message, destination=Ref(scope="channel", space="unknown", channel_id=channel_id))
-        if not fault_target:
-            # 형 채널에는 사람 말만(형 지시 2026-10-20 00:10 KST). 경고 코드가 든 통지는 형 할 일이
-            # 아니므로 통째 페어 채널로(봉투를 줄 단위로 자르지 않는다), JSON 결과 줄은 언제나 빼다.
-            from automation.interop.owner_text import split
-
-            view = split(body)
-            pair = fault_channel() if view.diagnostics else None
-            if view.data or pair:
-                print(f"[owner-notice] NOTIFY-TRIMMED: data={len(view.data)} to_pair={bool(pair)}", file=sys.stderr)
-            body = view.without_data if view.data else body
-            if pair and message is not None:
-                body = render_report(message, destination=Ref(scope="channel", space="unknown", channel_id=pair))
-            channel_id = pair or channel_id
-            if view.data and not body:
+            body = render(message, destination=Ref(scope="channel", space="unknown", channel_id=channel_id))
+        # JSON 결과 줄은 언제나 뺀다.
+        view = split(body)
+        if view.data:
+            print(f"[owner-notice] NOTIFY-TRIMMED: data={len(view.data)}", file=sys.stderr)
+            body = view.without_data
+            if not body:
                 return False
         if attachments:
             send_notice_files(token, channel_id, body, attachments)

@@ -285,7 +285,7 @@ def approval_surface_lines(spec: ReleaseView, *, frozen_v6: bool = False) -> lis
     if not frozen_v6:
         return lines
     v6_wording = (
-        ("고장 알림: 정기 작업·doctor는 짱돌 받은편지함으로, 나머지는 #dori-pair 로", "고장 알림은 #dori-pair 로(유돌 먼저)"),
+        ("고장 알림: 노드 고장 통지는 모두 짱돌 받은편지함으로(짱돌이 받아 고침, 채널 글 없음)", "고장 알림은 #dori-pair 로(유돌 먼저)"),
         ("노드 알림·승인 카드를 도리 알림 봇으로 보냄", "노드 알림·승인 카드를 유돌 봇으로 보냄"),
         ("#agent-chat 무시(짱돌이 받음)", "#agent-chat 무시(유돌이 받음)"),
         ("도리 게이트: ", "유돌 게이트: "),

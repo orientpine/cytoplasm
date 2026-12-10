@@ -17,13 +17,14 @@ ff-pull 이 막혔을 때 healthcheck 는 그것을 **52번 FAIL 로 정확히 �
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from automation import healthcheck_notify as healthcheck, owner_notice
+from automation import fault_inbox, healthcheck_notify as healthcheck, owner_notice
 from automation.healthcheck_notify import NotifyState, plan_notice
 from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
 
@@ -228,5 +229,41 @@ def test_incident_state_when_envelope_transport_fails(
     # When: the CLI attempts to report a new incident.
     assert healthcheck.main(["cache"]) == 0
     # Then: the incident remains unreported and can be retried by the next sweep.
+    assert healthcheck.load_state(healthcheck.state_path()) == NotifyState()
+    assert health_wire == []
+
+
+def test_fault_destination_records_the_inbox_instead_of_posting(
+    monkeypatch: pytest.MonkeyPatch, health_wire: list[str], tmp_path: Path,
+) -> None:
+    # Given: an install whose fault destination is set (2026-12-10 the pair channel got a healthcheck post).
+    monkeypatch.setattr("automation.notice_bot.fault_channel", lambda home=None: "333")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    # When: a check fails across sweeps and then recovers.
+    assert healthcheck.main(["cache|http_200|node|ops|resource"]) == 0
+    assert healthcheck.main(["cache|http_200|node|ops|resource"]) == 0
+    assert healthcheck.main([]) == 0
+    # Then: one issue opens and closes in the lead's ledger, and nothing reaches a channel.
+    rows = [json.loads(line) for line in fault_inbox.ledger_path(tmp_path).read_text().splitlines()]
+    assert [(row["kind"], row["source"], row["name"]) for row in rows] == [
+        ("fault-open", "healthcheck", "cache"), ("fault-close", "healthcheck", "cache")]
+    assert rows[0]["summary"] == "헬스체크 실패: cache"
+    assert str(rows[0]["action"]).endswith("/automation/healthcheck.sh")
+    assert health_wire == []
+    assert healthcheck.load_state(healthcheck.state_path()) == NotifyState()
+
+
+def test_an_unwritable_fault_inbox_is_marked_and_keeps_the_state_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch, health_wire: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("automation.notice_bot.fault_channel", lambda home=None: "333")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def refuse(*_: object, **__: object) -> None:
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(fault_inbox, "sync", refuse)
+    assert healthcheck.main(["cache|http_200|node|ops|resource"]) == 1
+    assert "HEALTHCHECK-FAULT-INBOX-FAILED PermissionError" in capsys.readouterr().err
     assert healthcheck.load_state(healthcheck.state_path()) == NotifyState()
     assert health_wire == []

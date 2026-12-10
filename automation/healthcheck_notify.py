@@ -14,6 +14,10 @@
 
 판정은 순수하다 — 전송·시각·저장은 가장자리에 있다. 그래야 "정확히 한 통"이 희망이
 아니라 단위 테스트가 된다(`deploy_reconcile` 과 같은 이유, 같은 모양).
+
+고장 목적지(`notice_bot.fault_channel`)가 정해진 설치는 채널에 올리지 않는다(형 2026-12-10
+#dori-pair "이거 여기 왜떠?"). 10분 넘게 실패한 점검마다 `fault_inbox` 원장에 문제 한 건을 열고,
+회복하면 닫는다 — 정기 작업·doctor 와 같은 짱돌 받은편지함 흐름이다.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -192,12 +197,23 @@ def check_names(definitions: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+def to_inbox(confirmed: Sequence[str], *, home: Path, now: datetime) -> str:
+    """고장 목적지가 있는 설치: 채널 글 대신 확정된 실패 점검마다 `fault_inbox` 문제 한 건, 회복하면 닫는다."""
+    from automation import fault_inbox
+
+    action = f"sudo -n -u {home.name} -H {Path(__file__).with_name('healthcheck.sh')}"
+    issues = [fault_inbox.Issue("healthcheck", name, f"헬스체크 실패: {name}", action) for name in confirmed]
+    events = fault_inbox.sync(home, "healthcheck", issues, now)
+    return f"HEALTHCHECK-FAULT-INBOX events={','.join(events) or 'none'}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """이번 스윈의 실패 집합을 받아 필요한 만큼만 알린다.
 
     **매 스윈 호출된다** — 실패한 스윈에서만 부르면 회복을 상태에 반영하지 못하고
     사건이 열린 채로 남는다."""
     from automation import owner_notice
+    from automation.notice_bot import fault_channel
     from automation.owner_notice import notify_owner
 
     given = list(argv if argv is not None else sys.argv[1:])
@@ -205,6 +221,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     destination = state_path()
     state = load_state(destination)
     confirmed, seen = sustained(state, failing=failing, now=time.time())
+    if fault_channel() is not None:
+        try:
+            print(to_inbox(confirmed, home=Path.home(), now=datetime.now(UTC)), file=sys.stderr)
+        except OSError as error:
+            # 원장에 못 적은 스윙은 상태를 저장하지 않는다 — 다음 스윙이 같은 실패를 다시 적는다.
+            print(f"[healthcheck-notify] HEALTHCHECK-FAULT-INBOX-FAILED {type(error).__name__}", file=sys.stderr)
+            return 1
+        save_state(destination, NotifyState(confirmed, seen))
+        return 0
     following, notice = plan_notice(state, failing=confirmed)
     following = replace(following, first_seen=seen)
     if notice is None:
