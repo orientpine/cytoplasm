@@ -338,7 +338,11 @@ def _act_between_switch_and_verify(
 def _import_from(root: Path) -> None:
     """A live importer writes bytecode into the tree it just loaded (a.py fails at exec)."""
     program = "import sys\nsys.path.insert(0, sys.argv[1])\ntry:\n    import a\nexcept NameError:\n    pass\n"
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    # Either variable keeps bytecode out of the tree: one suppresses it, the other redirects it.
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")
+    }
     subprocess.run((sys.executable, "-c", program, str(root)), check=True, env=env, timeout=10)
     assert (root / "__pycache__").is_dir()
 
