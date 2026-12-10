@@ -26,6 +26,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Final, Literal
 
@@ -48,8 +49,23 @@ class Issue:
     action: str
 
 
+NOTICE: Final = "fault-notice"
+#: 한 번만 가는 통지 한 줄의 길이 상한(다리가 리드에게 옮기는 본문 상한 500자 안).
+NOTICE_LIMIT: Final = 480
+
+
+def ledger_dir(home: Path) -> Path:
+    """원장 폴더. ops 계정은 홈 대신 비공개 배포 수렴 자리다 — 그 유닛은 ProtectHome=tmpfs 로 돌고
+    `/srv/autophagy-private/deploy-reconcile` 에만 쓸 수 있어, ops 의 모든 발신자(크론 헬스체크·수렴 유닛)가
+    같은 한 원장을 쓰려면 그곳이어야 한다."""
+    from automation.notice_bot import node_config
+
+    node = node_config()
+    return node.private_root / "deploy-reconcile" / "zz-alerts" if home == node.ops_home else home / DIR
+
+
 def ledger_path(home: Path) -> Path:
-    return home / DIR / LEDGER
+    return ledger_dir(home) / LEDGER
 
 
 def _key(source: str, name: str) -> str:
@@ -58,7 +74,7 @@ def _key(source: str, name: str) -> str:
 
 @contextmanager
 def _locked(home: Path) -> Iterator[Path]:
-    folder = home / DIR
+    folder = ledger_dir(home)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -87,6 +103,8 @@ def _from_ledger(folder: Path) -> dict[str, dict[str, object]]:
     for line in lines:
         try:
             row = json.loads(line)
+            if row["kind"] == NOTICE:
+                continue
             key = _key(str(row["source"]), str(row["name"]))
             if row["kind"] == "fault-close":
                 state.pop(key, None)
@@ -181,3 +199,19 @@ def sync(home: Path, source: str, issues: Iterable[Issue], now: datetime) -> tup
         events += [event for key in gone if (event := _clear(folder, state, key, now))]
         _save(folder, state)
         return tuple(events)
+
+
+def notice(home: Path, source: str, text: str, now: datetime) -> None:
+    """채널로 갈 뻔한 고장 통지 한 건을 그대로 리드 받은편지함 한 줄로(열고 닫지 않는다).
+
+    발신자들이 이미 사건당 한 번만 부르므로 상태를 두지 않는다. 고침 레인은 열지 않는다 — 리드가 읽고 고른다.
+    """
+    summary = " ".join(text.split())[:NOTICE_LIMIT]
+    stamp = now.isoformat(timespec="seconds")
+    digest = sha256(f"{source}\0{stamp}\0{summary}".encode()).hexdigest()[:12]
+    row = {"kind": NOTICE, "id": f"notice:{source}@{stamp}:{digest}:{NOTICE}", "ts": stamp, "source": source,
+           "summary": summary, "text": f"{NOTICE} {source} — {summary}"}
+    with _locked(home) as folder:
+        fd = os.open(folder / LEDGER, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")

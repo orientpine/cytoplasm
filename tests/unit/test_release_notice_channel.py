@@ -53,12 +53,14 @@ def test_the_applied_line_takes_the_release_channel_only_when_configured(home, m
     _override(home, fault_channel_id=PAIR, **({"release_channel_id": APPLIED} if configured else {}))
     # When: the node sends one applied notice with one operator item.
     rc, sent = _send(monkeypatch, "남은 소유자 조치:", "- allowlist 다시 만들기")
-    # Then: operator items still go to the pair, the owner line to the release channel or the old one.
+    # Then: operator items go to the lead's fault inbox (no pair post since 2026-12-10), the owner line to the
+    # release channel or the old one.
+    from automation import fault_inbox
+
     assert rc == 0
-    assert [(token, channel) for token, channel, _ in sent] == [
-        (TOKEN, PAIR), (TOKEN, APPLIED if configured else OWNER),
-    ]
-    assert sent[1][2].startswith("✅ v2.7.21 적용됨 — 짧은 완료 알림")
+    assert [(token, channel) for token, channel, _ in sent] == [(TOKEN, APPLIED if configured else OWNER)]
+    assert '"kind": "fault-notice"' in fault_inbox.ledger_path(home).read_text()
+    assert sent[0][2].startswith("✅ v2.7.21 적용됨 — 짧은 완료 알림")
 
 
 def test_ordinary_and_fault_notices_ignore_the_release_channel(home, monkeypatch):
@@ -70,8 +72,11 @@ def test_ordinary_and_fault_notices_ignore_the_release_channel(home, monkeypatch
     assert owner_notice.notify_owner("정기 알림")
     assert owner_notice.notify_owner("고장", fault=True)
     assert owner_notice.notify_owner("고장", fault=True, release=True)
-    # Then: none of them moves to the release channel.
-    assert [channel for _, channel, _ in sent] == [OWNER, PAIR, PAIR]
+    # Then: none of them moves to the release channel; the two faults land in the lead's fault inbox.
+    from automation import fault_inbox
+
+    assert [channel for _, channel, _ in sent] == [OWNER]
+    assert fault_inbox.ledger_path(home).read_text().count('"kind": "fault-notice"') == 2
 
 
 def test_install_and_readback_bind_the_release_destination(home, monkeypatch):

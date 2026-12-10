@@ -64,7 +64,7 @@ def test_timer_failure_goes_to_the_inbox_but_success_keeps_owner(routing, fault,
 
 @pytest.mark.parametrize("caller", ["healthcheck", "doctor", "attachment"])
 @pytest.mark.parametrize("configured", [True, False])
-def test_fault_producers_use_pair_with_legacy_fallback(routing, monkeypatch, caller, configured):
+def test_fault_producers_use_the_inbox_with_legacy_fallback(routing, monkeypatch, caller, configured):
     # Given: the real notice facade, with only its network send intercepted.
     if not configured:
         (routing / notice_bot.OVERRIDE).write_text(json.dumps({"token": TOKEN, "channel_id": OWNER}))
@@ -81,15 +81,14 @@ def test_fault_producers_use_pair_with_legacy_fallback(routing, monkeypatch, cal
         assert syncer.retry.notify_exhausted("synthetic-fault")
     else:
         assert alarm._send("synthetic-fault", None)
-    # Then: a configured healthcheck fault goes to the lead's fault inbox, not a channel;
-    # other configured producers still reach the pair with the YooDori credential.
-    if caller == "healthcheck" and configured:
-        from automation import fault_inbox
+    # Then: a configured install posts nothing and records the fault for the lead; else the owner gets it.
+    from automation import fault_inbox
 
+    if configured:
         assert sent == []
-        assert '"kind": "fault-open"' in fault_inbox.ledger_path(routing).read_text()
-        return
-    assert sent[0][:2] == (TOKEN, PAIR if configured else OWNER)
+        assert fault_inbox.ledger_path(routing).read_text().strip()
+    else:
+        assert sent[0][:2] == (TOKEN, OWNER)
 
 
 def test_install_and_readback_include_fault_destination(routing, monkeypatch):

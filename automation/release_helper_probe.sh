@@ -39,6 +39,57 @@ release_helper_probe_guidance() { # release_helper_probe_guidance <provisioner>
     "re-run the provisioner on the node: sudo bash <release>/automation/$1"
 }
 
+#: 설치된 도우미가 라이브 릴리스보다 **앞서** 있는가? root 프로비저닝을 릴리스보다 먼저 돌리면 도우미는 main
+#: 의 새 바이트이고 라이브 트리는 옛 바이트다 — 다음 릴리스가 저절로 맞추는 것이지 고장이 아니다(2026-12-10
+#: 실측: 1d73c812 의 release_store.py 가 깔렸는데 라이브는 v2.7.64, 헬스체크가 거짓 실패를 올렸다).
+#: 앞섬으로 치는 것은 설치 바이트(템플릿은 렌더 결과)가 `라이브..origin/main` 사이 커밋 하나의 그 파일과
+#: 같을 때뿐이다. main 에 없는 바이트·곁가지 커밋·라이브가 커밋 이름이 아닌 후보 검사(release.sh)·origin 불통은
+#: 모두 1(드리프트 그대로)이다. 미러는 읽기 전용(fetch 금지)이라 origin 은 미러 객체를 빌려 쓰는 비공개
+#: 캐시에만 받고, 한 번 받은 결과는 같은 스윕 안에서 다시 쓴다. 맞은 커밋은 RELEASE_HELPER_AHEAD_COMMIT.
+release_helper_probe_ahead() { # <installed> <relative> <rendered 0|1> <source-root>
+  local installed="$1" relative="$2" rendered="$3" root="$4" live mirror cache url want got commit work
+  RELEASE_HELPER_AHEAD_COMMIT=""
+  live="$(basename -- "$(readlink -f -- "$root")")"
+  [[ "$live" =~ ^[0-9a-f]{40}$ ]] || return 1
+  mirror="${HEALTHCHECK_RELEASE_AHEAD_MIRROR:-/srv/autophagy-agents}"
+  cache="${HEALTHCHECK_RELEASE_AHEAD_CACHE:-$HOME/.cache/autophagy-helper-ahead.git}"
+  if [[ "${RELEASE_HELPER_AHEAD_FETCHED:-}" != "$cache" ]]; then
+    [[ "${RELEASE_HELPER_AHEAD_FETCHED:-}" == "failed:$cache" ]] && return 1
+    RELEASE_HELPER_AHEAD_FETCHED="failed:$cache"
+    url="$(git -C "$mirror" remote get-url origin 2>/dev/null)" || return 1
+    [[ -d "$cache/objects" ]] || git init -q --bare "$cache" >/dev/null 2>&1 || return 1
+    printf '%s/objects\n' "$(git -C "$mirror" rev-parse --absolute-git-dir 2>/dev/null)" \
+      > "$cache/objects/info/alternates" || return 1
+    timeout 30 git -C "$cache" fetch -q --no-tags "$url" "+refs/heads/main:refs/remotes/origin/main" \
+      >/dev/null 2>&1 || return 1
+    RELEASE_HELPER_AHEAD_FETCHED="$cache"
+  fi
+  git -C "$cache" merge-base --is-ancestor "$live" refs/remotes/origin/main 2>/dev/null || return 1
+  want="$(sha256sum -- "$installed" | cut -d' ' -f1)"
+  work="$(mktemp -d)" || return 1
+  while read -r commit; do
+    git -C "$cache" show "$commit:$relative" > "$work/source" 2>/dev/null || continue
+    if (( rendered )); then
+      PYTHONDONTWRITEBYTECODE=1 python3 "$root/automation/node_asset_renderer.py" \
+        "$work/source" "$work/rendered" >/dev/null 2>&1 || continue
+      got="$(sha256sum -- "$work/rendered" | cut -d' ' -f1)"
+    else
+      got="$(sha256sum -- "$work/source" | cut -d' ' -f1)"
+    fi
+    if [[ "$got" == "$want" ]]; then
+      RELEASE_HELPER_AHEAD_COMMIT="$commit"
+      break
+    fi
+  done < <(git -C "$cache" rev-list "$live..refs/remotes/origin/main" -- "$relative" 2>/dev/null)
+  rm -rf -- "$work"
+  [[ -n "$RELEASE_HELPER_AHEAD_COMMIT" ]]
+}
+
+release_helper_probe_ahead_note() { # <installed>
+  release_helper_probe_log \
+    "HELPER-AHEAD: ${1##*/} matches origin/main ${RELEASE_HELPER_AHEAD_COMMIT:0:12}, newer than the live release; the next release aligns it"
+}
+
 probe_release_helper_drift() {
   local _node="$1" _account="$2" _target="$3"
   local libexec="${HEALTHCHECK_LIBEXEC_DIR:-/usr/local/libexec}"
@@ -106,6 +157,10 @@ probe_release_helper_drift() {
     installed_hash="$(sha256sum -- "$installed" | cut -d' ' -f1)"
     source_hash="$(sha256sum -- "$source_root/$relative" | cut -d' ' -f1)"
     if [[ "$installed_hash" != "$source_hash" ]]; then
+      if release_helper_probe_ahead "$installed" "$relative" 0 "$source_root"; then
+        release_helper_probe_ahead_note "$installed"
+        continue
+      fi
       release_helper_probe_log "HELPER-DRIFT: ${installed##*/} differs from release source"
       release_helper_probe_guidance "$provisioner"
       return 1
@@ -120,6 +175,10 @@ probe_release_helper_drift() {
     fi
     installed_hash="$(sha256sum -- "$installed" | cut -d' ' -f1)"
     if [[ "$installed_hash" != "$source_hash" ]]; then
+      if release_helper_probe_ahead "$installed" "$relative" 1 "$source_root"; then
+        release_helper_probe_ahead_note "$installed"
+        continue
+      fi
       release_helper_probe_log "HELPER-DRIFT: ${installed##*/} differs from the rendered release source"
       release_helper_probe_guidance "$provisioner"
       return 1
@@ -152,7 +211,8 @@ print(load_node_config().ops_account)
 
 release_helper_probe_script() {
   declare -f release_helper_probe_log release_helper_probe_render \
-    release_helper_probe_guidance probe_release_helper_drift
+    release_helper_probe_guidance release_helper_probe_ahead release_helper_probe_ahead_note \
+    probe_release_helper_drift
   printf '%s\n' 'probe_release_helper_drift node account target'
 }
 
@@ -169,7 +229,8 @@ release_helper_probe_candidate_script() { # <git-repo> <commit>
     git -C "$repo" archive --format=tar "$commit" -- automation configs/node.example.toml \
       | gzip -9 | base64 -w0)" || return 1
   declare -f release_helper_probe_log release_helper_probe_render \
-    release_helper_probe_guidance probe_release_helper_drift
+    release_helper_probe_guidance release_helper_probe_ahead release_helper_probe_ahead_note \
+    probe_release_helper_drift
   printf '%s\n' 'candidate="$(mktemp -d)" || exit 70' \
     "trap 'rm -rf -- \"\$candidate\"' EXIT" \
     "base64 -d <<'CANDIDATE' | tar -xzf - -C \"\$candidate\" || exit 70" \
