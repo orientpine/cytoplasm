@@ -42,12 +42,13 @@ release_helper_probe_guidance() { # release_helper_probe_guidance <provisioner>
 #: 설치된 도우미가 라이브 릴리스보다 **앞서** 있는가? root 프로비저닝을 릴리스보다 먼저 돌리면 도우미는 main
 #: 의 새 바이트이고 라이브 트리는 옛 바이트다 — 다음 릴리스가 저절로 맞추는 것이지 고장이 아니다(2026-12-10
 #: 실측: 1d73c812 의 release_store.py 가 깔렸는데 라이브는 v2.7.64, 헬스체크가 거짓 실패를 올렸다).
-#: 앞섬으로 치는 것은 설치 바이트(템플릿은 렌더 결과)가 `라이브..origin/main` 사이 커밋 하나의 그 파일과
-#: 같을 때뿐이다. main 에 없는 바이트·곁가지 커밋·라이브가 커밋 이름이 아닌 후보 검사(release.sh)·origin 불통은
-#: 모두 1(드리프트 그대로)이다. 미러는 읽기 전용(fetch 금지)이라 origin 은 미러 객체를 빌려 쓰는 비공개
-#: 캐시에만 받고, 한 번 받은 결과는 같은 스윕 안에서 다시 쓴다. 맞은 커밋은 RELEASE_HELPER_AHEAD_COMMIT.
+#: 앞섬으로 치는 것은 설치 바이트(템플릿은 렌더 결과)가 **origin/main 끝** 커밋의 그 파일과 같고 라이브(서명된
+#: 릴리스)가 그 끝의 조상일 때뿐이다. 중간 커밋의 바이트(뒤에 고쳐진 판)·main 에 없는 바이트·곁가지·라이브가
+#: 커밋 이름이 아닌 후보 검사(release.sh)·origin 불통은 모두 1(드리프트 그대로)이다. 미러는 읽기 전용(fetch
+#: 금지)이라 origin 은 미러 객체를 빌려 쓰는 비공개 캐시에만 받고, 10분 안에 받은 것은 다시 받지 않는다.
+#: 맞은 끝 커밋은 RELEASE_HELPER_AHEAD_COMMIT.
 release_helper_probe_ahead() { # <installed> <relative> <rendered 0|1> <source-root>
-  local installed="$1" relative="$2" rendered="$3" root="$4" live mirror cache url want got commit work
+  local installed="$1" relative="$2" rendered="$3" root="$4" live mirror cache url tip want got work
   RELEASE_HELPER_AHEAD_COMMIT=""
   live="$(basename -- "$(readlink -f -- "$root")")"
   [[ "$live" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -56,33 +57,31 @@ release_helper_probe_ahead() { # <installed> <relative> <rendered 0|1> <source-r
   if [[ "${RELEASE_HELPER_AHEAD_FETCHED:-}" != "$cache" ]]; then
     [[ "${RELEASE_HELPER_AHEAD_FETCHED:-}" == "failed:$cache" ]] && return 1
     RELEASE_HELPER_AHEAD_FETCHED="failed:$cache"
-    url="$(git -C "$mirror" remote get-url origin 2>/dev/null)" || return 1
-    [[ -d "$cache/objects" ]] || git init -q --bare "$cache" >/dev/null 2>&1 || return 1
-    printf '%s/objects\n' "$(git -C "$mirror" rev-parse --absolute-git-dir 2>/dev/null)" \
-      > "$cache/objects/info/alternates" || return 1
-    timeout 30 git -C "$cache" fetch -q --no-tags "$url" "+refs/heads/main:refs/remotes/origin/main" \
-      >/dev/null 2>&1 || return 1
+    if [[ -z "$(find "$cache/FETCH_HEAD" -mmin -10 -print -quit 2>/dev/null)" ]]; then
+      url="$(git -C "$mirror" remote get-url origin 2>/dev/null)" || return 1
+      [[ -d "$cache/objects" ]] || git init -q --bare "$cache" >/dev/null 2>&1 || return 1
+      printf '%s/objects\n' "$(git -C "$mirror" rev-parse --absolute-git-dir 2>/dev/null)" \
+        > "$cache/objects/info/alternates" || return 1
+      timeout 15 git -C "$cache" fetch -q --no-tags "$url" "+refs/heads/main:refs/remotes/origin/main" \
+        >/dev/null 2>&1 || return 1
+    fi
     RELEASE_HELPER_AHEAD_FETCHED="$cache"
   fi
-  git -C "$cache" merge-base --is-ancestor "$live" refs/remotes/origin/main 2>/dev/null || return 1
+  tip="$(git -C "$cache" rev-parse --verify -q refs/remotes/origin/main)" || return 1
+  git -C "$cache" merge-base --is-ancestor "$live" "$tip" 2>/dev/null || return 1
   want="$(sha256sum -- "$installed" | cut -d' ' -f1)"
   work="$(mktemp -d)" || return 1
-  while read -r commit; do
-    git -C "$cache" show "$commit:$relative" > "$work/source" 2>/dev/null || continue
+  if git -C "$cache" show "$tip:$relative" > "$work/source" 2>/dev/null; then
     if (( rendered )); then
       PYTHONDONTWRITEBYTECODE=1 python3 "$root/automation/node_asset_renderer.py" \
-        "$work/source" "$work/rendered" >/dev/null 2>&1 || continue
-      got="$(sha256sum -- "$work/rendered" | cut -d' ' -f1)"
+        "$work/source" "$work/rendered" >/dev/null 2>&1 && got="$(sha256sum -- "$work/rendered" | cut -d' ' -f1)"
     else
       got="$(sha256sum -- "$work/source" | cut -d' ' -f1)"
     fi
-    if [[ "$got" == "$want" ]]; then
-      RELEASE_HELPER_AHEAD_COMMIT="$commit"
-      break
-    fi
-  done < <(git -C "$cache" rev-list "$live..refs/remotes/origin/main" -- "$relative" 2>/dev/null)
+  fi
   rm -rf -- "$work"
-  [[ -n "$RELEASE_HELPER_AHEAD_COMMIT" ]]
+  [[ -n "${got:-}" && "$got" == "$want" ]] || return 1
+  RELEASE_HELPER_AHEAD_COMMIT="$tip"
 }
 
 release_helper_probe_ahead_note() { # <installed>

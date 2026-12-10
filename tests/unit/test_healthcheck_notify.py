@@ -251,3 +251,19 @@ def test_fault_destination_records_the_inbox_instead_of_posting(
     assert str(rows[0]["action"]).endswith("/automation/healthcheck.sh")
     assert health_wire == []
     assert healthcheck.load_state(healthcheck.state_path()) == NotifyState()
+
+
+def test_an_unwritable_fault_inbox_is_marked_and_keeps_the_state_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch, health_wire: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("automation.notice_bot.fault_channel", lambda home=None: "333")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def refuse(*_: object, **__: object) -> None:
+        raise PermissionError("injected")
+
+    monkeypatch.setattr(fault_inbox, "sync", refuse)
+    assert healthcheck.main(["cache|http_200|node|ops|resource"]) == 1
+    assert "HEALTHCHECK-FAULT-INBOX-FAILED PermissionError" in capsys.readouterr().err
+    assert healthcheck.load_state(healthcheck.state_path()) == NotifyState()
+    assert health_wire == []

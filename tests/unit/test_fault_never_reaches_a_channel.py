@@ -126,6 +126,15 @@ def test_a_fault_notice_row_carries_its_text_and_sender(sent: list[tuple[object,
     assert sent == []
 
 
+def test_a_warning_code_reaches_the_inbox_even_without_an_owner_token(
+    sent: list[tuple[object, ...]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(owner_notice, "resolve_token", lambda *a, **k: None)
+    _warning_code_moved_off_the_owner_channel()
+    assert sent == []
+    assert '"kind": "fault-notice"' in fault_inbox.ledger_path(tmp_path).read_text()
+
+
 def test_without_a_fault_destination_the_owner_still_gets_it(sent: list[tuple[object, ...]], tmp_path: Path) -> None:
     (tmp_path / notice_bot.OVERRIDE).write_text(json.dumps({"token": TOKEN, "channel_id": OWNER}))
     _direct()

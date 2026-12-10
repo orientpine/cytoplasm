@@ -72,6 +72,19 @@ def test_bytes_that_main_never_had_are_still_drift(node: tuple[Path, Path, Path,
     assert "HELPER-DRIFT: autophagy-install-release differs from release source" in result.stderr
 
 
+def test_a_version_main_has_since_replaced_is_still_drift(node: tuple[Path, Path, Path, Path]) -> None:
+    helper, provenance, release, work = node
+    _commit(work, "helper-v2\n")
+    _commit(work, "helper-v3\n")
+    _git(work, "push", "-q", str(work.parent / "origin.git"), "main")
+    helper.write_text("helper-v2\n", encoding="utf-8")
+
+    result = _run_probe(helper, provenance, release)
+
+    assert result.returncode != 0
+    assert "HELPER-AHEAD" not in result.stderr
+
+
 def test_a_commit_only_on_a_side_branch_is_not_reviewed_and_stays_drift(node: tuple[Path, Path, Path, Path]) -> None:
     helper, provenance, release, work = node
     _git(work, "checkout", "-q", "-b", "side")

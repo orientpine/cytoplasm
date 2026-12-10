@@ -221,8 +221,25 @@ def notify_owner(
     """
 
     try:
-        if fault and fault_channel():
-            return _to_fault_inbox(content if content is not None else notice, message, attachments)
+        body = content if content is not None else notice
+        if body is None or (notice is not None and content is not None and notice != content):
+            print("[owner-notice] NOTIFY-FAILED: TypeError", file=sys.stderr)
+            return False
+        from automation.interop.owner_text import split
+
+        # 형 채널에는 사람 말만(형 지시 2026-10-20 00:10 KST). 고장 목적지가 있으면 고장 통지와 경고 코드가 든
+        # 통지는 통째 짱돌 받은편지함으로 — 토큰·채널 설정과 상관없이 어떤 채널에도 가지 않는다.
+        fault_target = fault_channel()
+        if fault_target and fault:
+            return _to_fault_inbox(body, message, attachments)
+        if fault_target:
+            draft = body
+            if message is not None:
+                from automation.interop.owner_message import Ref, render
+
+                draft = render(message, destination=Ref(scope="channel", space="unknown", channel_id=fault_target))
+            if split(draft).diagnostics:
+                return _to_fault_inbox(draft, message, attachments)
         token = resolve_token()
         release_target = release_channel() if release and not fault else None
         if not token or not (release_target or owner_notice_channel() or _config_owner_id()):
@@ -231,23 +248,14 @@ def notify_owner(
                 file=sys.stderr,
             )
             return False
-        body = content if content is not None else notice
-        if body is None or (notice is not None and content is not None and notice != content):
-            print("[owner-notice] NOTIFY-FAILED: TypeError", file=sys.stderr)
-            return False
         # 채널이 지정되면 그 채널로만 — DM 폴백 없음("해당 채널에서만"이 요구다).
         channel_id = release_target or resolve_notice_target(token)
         if message is not None:
             from automation.interop.owner_message import Ref, render
 
             body = render(message, destination=Ref(scope="channel", space="unknown", channel_id=channel_id))
-        # 형 채널에는 사람 말만(형 지시 2026-10-20 00:10 KST). 경고 코드가 든 통지는 형 할 일이
-        # 아니므로 고장 목적지가 있으면 통째 짱돌 받은편지함으로, JSON 결과 줄은 언제나 뺀다.
-        from automation.interop.owner_text import split
-
+        # JSON 결과 줄은 언제나 뺀다.
         view = split(body)
-        if view.diagnostics and fault_channel():
-            return _to_fault_inbox(body, message, attachments)
         if view.data:
             print(f"[owner-notice] NOTIFY-TRIMMED: data={len(view.data)}", file=sys.stderr)
             body = view.without_data

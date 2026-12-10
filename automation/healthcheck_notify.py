@@ -222,7 +222,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     state = load_state(destination)
     confirmed, seen = sustained(state, failing=failing, now=time.time())
     if fault_channel() is not None:
-        print(to_inbox(confirmed, home=Path.home(), now=datetime.now(UTC)), file=sys.stderr)
+        try:
+            print(to_inbox(confirmed, home=Path.home(), now=datetime.now(UTC)), file=sys.stderr)
+        except OSError as error:
+            # 원장에 못 적은 스윙은 상태를 저장하지 않는다 — 다음 스윙이 같은 실패를 다시 적는다.
+            print(f"[healthcheck-notify] HEALTHCHECK-FAULT-INBOX-FAILED {type(error).__name__}", file=sys.stderr)
+            return 1
         save_state(destination, NotifyState(confirmed, seen))
         return 0
     following, notice = plan_notice(state, failing=confirmed)
