@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Final
 
 from automation.notice_bot import fault_surface, release_surface
 
@@ -33,26 +34,32 @@ def release_channel_switch(home: Path) -> str:
     return value
 
 
+class RetiredSwitch(ValueError):
+    """The old value made every release and deploy borrow the YooDori account (lead 2026-12-10)."""
+
+
+RETIRED_SWITCH: Final = (
+    "NOTICE-BOT-REFUSED reason=yoodori-switch-retired: write zzangdori to "
+    "~/.hermes/release-flags/notice-bot (the release host reads its own ~/.dori/dori.env)"
+)
+
+
 def release_switch(home: Path) -> bool:
     try:
         value = (home / ".hermes/release-flags/notice-bot").read_bytes()
     except FileNotFoundError:
         return False
-    if value != b"yoodori":
+    if value == b"yoodori":
+        raise RetiredSwitch(RETIRED_SWITCH)
+    if value != b"zzangdori":
         raise ValueError("invalid notice-bot switch")
     return True
 
 
 def source_token(home: Path) -> str:
-    """The existing account wrapper owns the account name; no private home is in code."""
-    result = subprocess.run(
-        [str(home / ".local/bin/yoodori-do"), "sh", "-c", 'exec cat "$HOME/.yoodori/dori.env"'],
-        capture_output=True, text=True, check=False, timeout=30,
-    )
-    if result.returncode:
-        raise ValueError("source unavailable")
+    """The release host's own ZzangDori bot credential; no other account is borrowed."""
     value = ""
-    for line in result.stdout.splitlines():
+    for line in (home / ".dori/dori.env").read_text(encoding="utf-8").splitlines():
         key, sep, candidate = line.strip().removeprefix("export ").partition("=")
         if sep and key.strip() == "DORI_DISCORD_TOKEN":
             value = candidate.strip().strip("'\"")
@@ -178,6 +185,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return deploy(Path(args.repo), args.host, args.runtime, args.head, args.digest, args.channel,
                       args.fault_channel, args.release_channel, peer_retired=args.peer_retired)
+    except RetiredSwitch as refused:
+        print(refused, file=sys.stderr)
+        return 4
     except (OSError, ValueError, subprocess.SubprocessError):
         print("NOTICE-BOT-REFUSED reason=source-or-transport", file=sys.stderr)
         return 4

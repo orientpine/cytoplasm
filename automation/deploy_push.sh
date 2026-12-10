@@ -75,3 +75,22 @@ fi' < "$source"
     return 5
   fi
 }
+
+#: P5 뒤 소유자 root 블록이 peer 계정을 지우면 peer 를 sudo 하는 배포기는 `sudo: unknown user peer` 로 죽는다
+#: (v2.7.65 memory_curator). 노드에 ops 전용 은퇴 표식(retired)이 있고 **그리고** 계정이 없을 때만 참이다 —
+#: 은퇴만 했거나 물어볼 수 없으면 거짓이라 peer 단계를 예전처럼 시도한다(fail-closed). "없음"은 getent 의
+#: 종료코드 2(찾지 못함)뿐이다 — sssd·LDAP 조회 실패 같은 다른 코드는 없음이 아니다. deploy_all 의 P5 단계와
+#: 같은 판정이다. 배포기마다 한 번만 묻는다. 호출자는 `host` 와 node_config_sh 의 NODE_* 를 둔 상태여야 한다.
+peer_gone() {
+  if [[ -z "${_DEPLOY_PEER_GONE:-}" ]]; then
+    _DEPLOY_PEER_GONE=no
+    local check
+    check="cmp -s $(printf '%q' "${NODE_PRIVATE_ROOT:-}/peer-retired") <(printf retired) && { getent passwd $(printf '%q' "${NODE_PEER_ACCOUNT:-peer}") >/dev/null; [ \$? -eq 2 ]; }"
+    if [[ -n "${NODE_PRIVATE_ROOT:-}" ]] \
+      && ssh "$host" "sudo -n -u $(printf '%q' "${NODE_OPS_ACCOUNT:-ops}") -H bash -c $(printf '%q' "$check")" </dev/null; then
+      _DEPLOY_PEER_GONE=yes
+      printf 'PEER-RETIRED-SKIP: the retired peer account is gone from the node; its steps are skipped.\n' >&2
+    fi
+  fi
+  [[ "$_DEPLOY_PEER_GONE" == yes ]]
+}

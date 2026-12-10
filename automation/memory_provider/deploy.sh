@@ -13,6 +13,7 @@ run_account() {
   ssh "$host" "sudo -n -u $(printf '%q' "$1") -H bash -lc $(printf '%q' "cd \"\$HOME\"; $2")"
 }
 for account in "$NODE_AGENT_ACCOUNT" "$NODE_PEER_ACCOUNT"; do
+  [[ "$account" != "$NODE_PEER_ACCOUNT" ]] || ! peer_gone || continue
   run_agent() { run_account "$account" "$1"; }
   push_file "$repo_root/automation/memory_provider/plugin/__init__.py" \
     '.hermes/plugins/autophagy_recall/__init__.py'
