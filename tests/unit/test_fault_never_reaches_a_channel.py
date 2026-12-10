@@ -147,6 +147,9 @@ def test_the_ops_ledger_lives_where_the_sandboxed_reconciler_can_write(
 ) -> None:
     # The reconcile unit runs as ops with ProtectHome=tmpfs and writes only under the private deploy-reconcile dir.
     node = SimpleNamespace(ops_home=tmp_path / "ops", private_root=tmp_path / "private")
+    peer = tmp_path / "peer"
     monkeypatch.setattr("automation.notice_bot.node_config", lambda: node)
     assert fault_inbox.ledger_path(node.ops_home) == node.private_root / "deploy-reconcile/zz-alerts/faults.jsonl"
     assert fault_inbox.ledger_path(tmp_path / "agent") == tmp_path / "agent/.hermes/state/zz-alerts/faults.jsonl"
+    # A peer sender keeps its own home ledger; the bridge must list it as a source wherever peer is not retired.
+    assert fault_inbox.ledger_path(peer) == peer / ".hermes/state/zz-alerts/faults.jsonl"

@@ -48,7 +48,7 @@ release_helper_probe_guidance() { # release_helper_probe_guidance <provisioner>
 #: 금지)이라 origin 은 미러 객체를 빌려 쓰는 비공개 캐시에만 받고, 10분 안에 받은 것은 다시 받지 않는다.
 #: 맞은 끝 커밋은 RELEASE_HELPER_AHEAD_COMMIT.
 release_helper_probe_ahead() { # <installed> <relative> <rendered 0|1> <source-root>
-  local installed="$1" relative="$2" rendered="$3" root="$4" live mirror cache url tip want got work
+  local installed="$1" relative="$2" rendered="$3" root="$4" live mirror cache url gitdir tip want got work
   RELEASE_HELPER_AHEAD_COMMIT=""
   live="$(basename -- "$(readlink -f -- "$root")")"
   [[ "$live" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -60,8 +60,8 @@ release_helper_probe_ahead() { # <installed> <relative> <rendered 0|1> <source-r
     if [[ -z "$(find "$cache/FETCH_HEAD" -mmin -10 -print -quit 2>/dev/null)" ]]; then
       url="$(git -C "$mirror" remote get-url origin 2>/dev/null)" || return 1
       [[ -d "$cache/objects" ]] || git init -q --bare "$cache" >/dev/null 2>&1 || return 1
-      printf '%s/objects\n' "$(git -C "$mirror" rev-parse --absolute-git-dir 2>/dev/null)" \
-        > "$cache/objects/info/alternates" || return 1
+      gitdir="$(git -C "$mirror" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+      printf '%s/objects\n' "$gitdir" > "$cache/objects/info/alternates" || return 1
       timeout 15 git -C "$cache" fetch -q --no-tags "$url" "+refs/heads/main:refs/remotes/origin/main" \
         >/dev/null 2>&1 || return 1
     fi
