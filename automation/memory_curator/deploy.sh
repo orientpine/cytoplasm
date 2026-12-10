@@ -78,9 +78,10 @@ fi
 # config.yaml writer. The agent profile ignores agent-chat only with the host opt-in
 # covered by this release approval; absence removes that ignore on the next deploy.
 # the peer retains the memory-only profile. activation=gateway restarts agent+peer.
+# A retired peer whose account the owner removed is skipped (peer_gone, deploy_push.sh).
 source "$repo_root/automation/deploy_config.sh"
 converge_config agent .hermes/config.yaml hermes-agent-profile-v1 --dori-agent-chat "$dori_mode" "${chat_args[@]}"
-converge_config peer .hermes/config.yaml hermes-memory-profile-with-recall-v1
+peer_gone || converge_config peer .hermes/config.yaml hermes-memory-profile-with-recall-v1
 converge_config agent .hermes/interop/config.json yoodori-channel-v1 --yoodori-channel "${chat_channel:-off}"
-converge_config peer .hermes/interop/config.json yoodori-channel-v1 --yoodori-channel "${chat_channel:-off}"
+peer_gone || converge_config peer .hermes/interop/config.json yoodori-channel-v1 --yoodori-channel "${chat_channel:-off}"
 converge_config ops private/channel-override.json yoodori-channel-v1 --yoodori-channel "${chat_channel:-off}"

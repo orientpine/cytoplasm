@@ -56,6 +56,7 @@ run_agent 'PATH="$HOME/.local/bin:$PATH"; hermes plugins enable 05-skill-generat
 if ((restart)); then
   # 게이트웨이 재시동 규칙(AGENTS.md, 2026-07-22): agent 만 재시동하지 않는다 — peer 도 함께, agent 다음에.
   for pair in "$NODE_AGENT_ACCOUNT:$NODE_AGENT_GATEWAY_UNIT" "$NODE_PEER_ACCOUNT:$NODE_PEER_GATEWAY_UNIT"; do
+    [[ "${pair%%:*}" != "$NODE_PEER_ACCOUNT" ]] || ! peer_gone || continue
     unit="$(printf '%q' "${pair#*:}")"
     run_account "${pair%%:*}" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemctl --user restart $unit && systemctl --user is-active $unit" < /dev/null
   done
