@@ -77,8 +77,9 @@ fi
 # config at start; the composed profile also selects autophagy_recall without a second
 # config.yaml writer. The agent profile ignores agent-chat only with the host opt-in
 # covered by this release approval; absence removes that ignore on the next deploy.
-# the peer retains the memory-only profile. activation=gateway restarts agent+peer.
-# A retired peer whose account the owner removed is skipped (peer_gone, deploy_push.sh).
+# the peer retains the memory-only profile. activation=gateway restarts the agent gateway, and the
+# peer's only while the peer is not retired; a retired peer whose account the owner removed is
+# skipped here (peer_gone, deploy_push.sh).
 source "$repo_root/automation/deploy_config.sh"
 converge_config agent .hermes/config.yaml hermes-agent-profile-v1 --dori-agent-chat "$dori_mode" "${chat_args[@]}"
 peer_gone || converge_config peer .hermes/config.yaml hermes-memory-profile-with-recall-v1

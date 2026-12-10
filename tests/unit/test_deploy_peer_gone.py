@@ -38,7 +38,7 @@ sys.exit(subprocess.run(["bash", "-c", script], env={**os.environ, "HOME": home}
 """
 GETENT = """#!/usr/bin/env bash
 [[ "$1 $2" == "passwd peer" && -n "${PEER_PRESENT:-}" ]] && { echo "peer:x:1003:1003::/home/peer:/bin/bash"; exit 0; }
-exit 2
+exit "${GETENT_RC:-2}"
 """
 
 
@@ -65,23 +65,25 @@ def _accounts(tmp_path: Path) -> list[str]:
     return [line.split(" ", 1)[0] for line in calls.read_text().splitlines()] if calls.exists() else []
 
 
-def _probe_env(tmp_path: Path, *, present: bool, fail: bool = False) -> dict[str, str]:
+def _probe_env(tmp_path: Path, *, present: bool, fail: bool = False, getent_rc: int = 2) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     return {
         **os.environ, "HOME": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "CALLS": str(tmp_path / "calls"), "NODE_TEST_ROOT": str(tmp_path / "node"),
+        "CALLS": str(tmp_path / "calls"), "NODE_TEST_ROOT": str(tmp_path / "node"), "GETENT_RC": str(getent_rc),
         **({"PEER_PRESENT": "1"} if present else {}), **({"FAKE_SSH_FAIL": "1"} if fail else {}),
     }
 
 
-@pytest.mark.parametrize("marker, present, fail, gone", [
-    (True, False, False, True),
-    (True, True, False, False),
-    (False, False, False, False),
-    (True, False, True, False),
+@pytest.mark.parametrize("marker, present, fail, getent_rc, gone", [
+    (True, False, False, 2, True),
+    (True, True, False, 2, False),
+    (False, False, False, 2, False),
+    (True, False, True, 2, False),
+    (True, False, False, 1, False),
+    (True, False, False, 3, False),
 ])
 def test_peer_gone_needs_marker_and_absent_account(
-    tmp_path: Path, marker: bool, present: bool, fail: bool, gone: bool,
+    tmp_path: Path, marker: bool, present: bool, fail: bool, getent_rc: int, gone: bool,
 ) -> None:
     # Given: the real helper with the node's NODE_* values.
     _fakes(tmp_path, tmp_path / "bin", marker=marker)
@@ -92,7 +94,8 @@ def test_peer_gone_needs_marker_and_absent_account(
     # When: asked twice.
     result = subprocess.run(
         ["bash", "-c", script, "_", str(REPO / "automation/deploy_push.sh"), str(tmp_path / "private")],
-        env=_probe_env(tmp_path, present=present, fail=fail), capture_output=True, text=True, timeout=20,
+        env=_probe_env(tmp_path, present=present, fail=fail, getent_rc=getent_rc), capture_output=True, text=True,
+        timeout=20,
         check=False,
     )
     # Then: skip only when both hold, the node is asked once, and the skip is said once.
