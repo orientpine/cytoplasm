@@ -11,12 +11,16 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from automation.memory_provider import config as memory
 from tests.unit.test_dori_deploy_switch import _rig
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unit_node  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -68,7 +72,7 @@ def _accounts(tmp_path: Path) -> list[str]:
 def _probe_env(tmp_path: Path, *, present: bool, fail: bool = False, getent_rc: int = 2) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     return {
-        **os.environ, "HOME": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        **unit_node.env(), "HOME": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "CALLS": str(tmp_path / "calls"), "NODE_TEST_ROOT": str(tmp_path / "node"), "GETENT_RC": str(getent_rc),
         **({"PEER_PRESENT": "1"} if present else {}), **({"FAKE_SSH_FAIL": "1"} if fail else {}),
     }

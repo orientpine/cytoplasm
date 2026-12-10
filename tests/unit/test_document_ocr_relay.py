@@ -3,6 +3,7 @@ file-relay client, and YooDori reads a saved mail attachment as text through the
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -28,8 +29,17 @@ NAME_RULE = re.compile(r"^[0-9]+-[0-9]+-[0-9]+\.(pdf|hwp|png|jpg|jpeg)$")
 
 
 def _fake_relay(home: Path, answer: bytes | None, *, seen: list[str]) -> threading.Thread:
-    """The operator relay's file contract: read `<id>.<ext>` from outbox, answer `<id>.md|.err`."""
+    """The operator relay's file contract: read `<id>.<ext>` from outbox, answer `<id>.md|.err`.
+
+    The real relay writes the answer under a dot temp name and renames it in; a plain write would let the client see
+    an empty `<id>.md` between create and write (CI 3.12 printed "" once).
+    """
     outbox, inbox = home / "outbox/ocr", home / "inbox/ocr"
+
+    def answer_with(name: str, data: bytes) -> None:
+        partial = inbox / f".{name}.part"
+        partial.write_bytes(data)
+        os.replace(partial, inbox / name)
 
     def serve() -> None:
         deadline = time.monotonic() + 10
@@ -40,9 +50,9 @@ def _fake_relay(home: Path, answer: bytes | None, *, seen: list[str]) -> threadi
                 seen.append(request.name)
                 stem = request.name.rsplit(".", 1)[0]
                 if answer is not None:
-                    (inbox / f"{stem}.md").write_bytes(answer)
+                    answer_with(f"{stem}.md", answer)
                 else:
-                    (inbox / f"{stem}.err").write_bytes(b"dori-ocr: OCR failed\n")
+                    answer_with(f"{stem}.err", b"dori-ocr: OCR failed\n")
                 return
             time.sleep(0.02)
 
