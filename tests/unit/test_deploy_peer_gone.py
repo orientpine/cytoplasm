@@ -105,6 +105,24 @@ def test_peer_gone_needs_marker_and_absent_account(
     assert result.stderr.count("PEER-RETIRED-SKIP") == (1 if gone else 0)
 
 
+def test_an_inherited_cache_value_never_skips_the_node_probe(tmp_path: Path) -> None:
+    # Given: the peer exists, and the caller's environment already claims it is gone.
+    _fakes(tmp_path, tmp_path / "bin", marker=True)
+    env = {**_probe_env(tmp_path, present=True), "_DEPLOY_PEER_GONE": "yes"}
+    script = (
+        'source "$1"; host=fake-node; NODE_PEER_ACCOUNT=peer NODE_OPS_ACCOUNT=ops NODE_PRIVATE_ROOT="$2"; '
+        "peer_gone; echo $?"
+    )
+    # When
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(REPO / "automation/deploy_push.sh"), str(tmp_path / "private")],
+        env=env, capture_output=True, text=True, timeout=20, check=False,
+    )
+    # Then: the node is asked and the peer is kept.
+    assert result.stdout.strip() == "1", result.stdout + result.stderr
+    assert _accounts(tmp_path) == ["ops"]
+
+
 def _deployer_rig(tmp_path: Path, deployer: str) -> Path:
     repo = tmp_path / "repo"
     automation = repo / "automation"
