@@ -481,7 +481,7 @@ def _notify_failed(draft: dict, error: triage_gate.GateError) -> None:
 
 
 def _notify_cancelled(draft: dict) -> None:
-    """Best-effort cancel notice — the discard is already committed.
+    """Best-effort cancel notice — the cancelled record is already committed.
 
     _notify_sent와 같은 규칙: 통지 실패가 tick을 죽여서는 안 된다(기존 dm_owner
     직호출은 try 밖이라 전송 실패 시 tick 전체가 죽는 잠재 결함 — 2026-08-22 수리).
@@ -627,7 +627,17 @@ def cmd_watch(_args: argparse.Namespace) -> int:
                   f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
             continue
         if action == triage_confirm.CANCEL_EMOJI:
-            triage_gate.discard_draft(draft["id"])
+            import triage_supersede
+
+            try:
+                cancelled = triage_supersede.cancel_by_owner(draft, owner)
+            except triage_gate.GateError as error:  # changed since listed (withdrawn, replaced): this draft only
+                failed_rc = max(failed_rc, error.exit_code)
+                print(f"CANCEL-REFUSED draft={draft['id']} {triage_core.redact(str(error))[:160]}", file=sys.stderr)
+                continue
+            if cancelled is None:
+                print(f"CANCEL-BUSY draft={draft['id']}")
+                continue
             _notify_cancelled(draft)
             print(f"CANCELLED draft={draft['id']} method=manual_reaction")
             continue

@@ -33,6 +33,7 @@ import triage_core  # noqa: E402
 import triage_gate  # noqa: E402
 import triage_mode  # noqa: E402
 import triage_pipeline  # noqa: E402
+import triage_supersede  # noqa: E402
 
 
 OWNER_ID = "owner-1"
@@ -98,7 +99,7 @@ def _run_watch(monkeypatch: pytest.MonkeyPatch, draft: dict, users_by_emoji: dic
     monkeypatch.setattr(triage_confirm, "_api", _reaction_api(draft, users_by_emoji))
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _draft, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "discard_draft", lambda draft_id: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: notices.append(content))
     monkeypatch.setattr(triage_cli, "cmd_process", lambda _args: 0)
 
@@ -131,7 +132,7 @@ def test_watch_discards_when_owner_cancels(monkeypatch: pytest.MonkeyPatch) -> N
     sent, discarded, notices = _run_watch(
         monkeypatch, draft, {triage_confirm.CANCEL_EMOJI: [{"id": OWNER_ID, "bot": False}]}
     )
-    # Then: the draft is discarded, no mail is sent, and the owner notice names
+    # Then: the draft is recorded as cancelled, no mail is sent, and the owner notice names
     # the mail (subject·recipient·draft id) instead of a bare fixed phrase
     assert sent == []
     assert discarded == [draft["id"]]
@@ -445,7 +446,7 @@ def test_watch_survives_transient_reaction_error(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(triage_confirm, "_api", rate_limited)
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _draft, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "discard_draft", lambda draft_id: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_cli, "cmd_process", lambda _args: 0)
 
     # When: the watch tick runs into the rate limit for this draft
@@ -588,7 +589,7 @@ def _run_origin_watch(
     )
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _d, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "discard_draft", lambda draft_id: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: dm_notices.append(content))
 
     class _ThreadTransport:
@@ -911,6 +912,8 @@ def _thread_api(draft: dict, users_by_emoji: dict[str, list[dict]], calls: list[
             return []
         if method == "PATCH" and path == f"/channels/{REQUEST_THREAD}":
             return {"id": REQUEST_THREAD}
+        if method == "PATCH" and path == f"/channels/{REQUEST_THREAD}/messages/{MESSAGE_ID}":
+            return {"id": MESSAGE_ID}
         raise AssertionError(f"unexpected Discord call: {method} {path}")
 
     return request
@@ -928,7 +931,7 @@ def _run_thread_watch(
     monkeypatch.setattr(triage_confirm, "_api", _thread_api(draft, users_by_emoji, calls))
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _d, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "discard_draft", lambda _draft_id: None)
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda *_args: {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: dm_notices.append(content))
 
     class _ThreadTransport:
@@ -975,11 +978,12 @@ def test_watch_closes_the_request_thread_when_the_owner_cancels(
     sent, dm_notices, calls, thread_posts = _run_thread_watch(
         monkeypatch, draft, {triage_confirm.CANCEL_EMOJI: [{"id": OWNER_ID, "bot": False}]}
     )
-    # Then: the cancel notice lands in the thread, which is closed as cancelled
+    # Then: the card shows the cancel mark, the notice lands in the thread, which is closed as cancelled
     assert sent == [] and dm_notices == []
     assert [channel for channel, _content in thread_posts] == [REQUEST_THREAD]
     assert "발송 취소" in thread_posts[0][1]
     assert [(path, payload) for method, path, payload in calls if method == "PATCH"] == [
+        (f"/channels/{REQUEST_THREAD}/messages/{MESSAGE_ID}", {"content": triage_supersede.CANCELLED_NOTICE}),
         (f"/channels/{REQUEST_THREAD}",
          {"archived": True, "name": f"⛔ {REQUEST_THREAD_NAME}"}),
     ]

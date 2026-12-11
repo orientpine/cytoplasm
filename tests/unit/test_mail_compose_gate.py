@@ -152,7 +152,7 @@ def _run_compose_watch(
     monkeypatch.setattr(triage_confirm, "_api", _dm_reaction_api(draft, users_by_emoji))
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _draft, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "discard_draft", lambda draft_id: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: notices.append(content))
     monkeypatch.setattr(triage_cli, "cmd_process", lambda _args: 0)
 
