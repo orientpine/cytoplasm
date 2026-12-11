@@ -54,6 +54,8 @@ CARD_COMMANDS = (
     "mail-draft",
 )
 GMAIL_READ_COMMANDS = ("gmail-list", "gmail-get")
+#: Commands whose child posts or edits a Discord card, so it gets the card environment.
+CARD_ENV_COMMANDS = (*CARD_COMMANDS, "card-withdraw", "mail-draft-attach", "digest-handled")
 _GMAIL_ID = re.compile(r"[0-9a-f]{8,32}")
 _RELEASE_TAG = re.compile(r"v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}")
 RELEASE_NOTES_LIMIT = 1024 * 1024
@@ -186,6 +188,9 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [query...], mail-
          "Daily conversation summary: day-summary <YYYY-MM-DD> (body on stdin; overwrites that day's note).\n"
          f"Release reads: release-notes <vX.Y.Z>. Plaud notes written: plaud-written <n 1-{LIST_MAX}>.\n"
          "Correction ledger read: glossary-list [--kind lifelog|meeting] (wrong,right rows; no kind = all).\n"
+         "Digest ledger: digest-items [--run <n>] (the newest digest run's cards, or run n: no, uid, category,\n"
+         "  flags, subject; read-only; each card shows its reply key). digest-handled <reply key> marks one 회신 필요 digest card ✅ 처리됨 (a mail\n"
+         "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -754,6 +759,14 @@ def card_withdraw(args: list[str]) -> list[str]:
             "--draft", args[0], "--reason", reason, "--by", "짱돌"]
 
 
+def digest_handled(args: list[str]) -> list[str]:
+    """``triage_cli digest-handled`` argv for one digest card; the actor is always 짱돌."""
+    if len(args) != 1 or not _REPLY_KEY.fullmatch(args[0]):
+        raise Refused("digest-handled needs one digest reply key (e.g. 1211-1900-2) and nothing else")
+    return ["/usr/bin/python3", str(LIVE / "mail/scripts/triage_cli.py"), "digest-handled",
+            "--key", args[0], "--by", "짱돌"]
+
+
 def draft_attach(args: list[str]) -> list[str]:
     """``triage_cli attach`` argv: one pending draft and its staged files, each under its display name."""
     if len(args) < 3 or not _DRAFT_ID.fullmatch(args[0]) or len(args[1:]) % 2 or len(args[1:]) > 64:
@@ -814,6 +827,12 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         return name, ["/usr/bin/python3", "-m", "automation.project_board", name, *args], RELEASE
     if name == "card-withdraw":
         return name, card_withdraw(args), RELEASE
+    if name == "digest-handled":
+        return name, digest_handled(args), RELEASE
+    if name == "digest-items":
+        if args and (len(args) != 2 or args[0] != "--run" or not _INT.fullmatch(args[1])):
+            raise Refused("digest-items takes only [--run <n>]")
+        return name, ["/usr/bin/python3", str(LIVE / "mail/scripts/triage_cli.py"), "digest-items", *args], HOME
     if name == "mail-draft-attach":
         return name, draft_attach(args), RELEASE
     if name == "release-notes":
@@ -1113,7 +1132,7 @@ def main() -> int:
             else:
                 rc = stage_all_attachments(argv[0])
         else:
-            env = card_env(HOME, RELEASE, ENV) if name in (*CARD_COMMANDS, "card-withdraw", "mail-draft-attach") else ENV
+            env = card_env(HOME, RELEASE, ENV) if name in CARD_ENV_COMMANDS else ENV
             if name == "obsidian-request":
                 argv = stage_body(argv, STAGING)
             if name == "calendar-request":
