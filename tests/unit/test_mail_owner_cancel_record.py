@@ -80,7 +80,7 @@ def test_a_cancelled_draft_leaves_its_mail_open_for_a_new_draft(mail_env) -> Non
     assert not mail.triage_gate.has_draft_for("u-cancel")
 
 
-def test_a_cancel_refused_for_one_draft_fails_the_tick_without_stopping_it(owner_pressed_cancel, monkeypatch) -> None:
+def test_a_cancel_refused_for_a_draft_fails_the_tick_instead_of_raising_and_leaves_it_untouched(owner_pressed_cancel, monkeypatch) -> None:
     fake, stored, writes, drafts = owner_pressed_cancel
     before = fake.contents[stored["message_id"]]
 
