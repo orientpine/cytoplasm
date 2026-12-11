@@ -648,7 +648,11 @@ def mark_handled(reply_key_text: str, *, by: str) -> str:
     if card["replied_at"] or card["handled_at"] or "reply_needed" not in str(card["flags"]).split(","):
         return "unchanged"
     flags = _card_flags(str(card["flags"]), "handled")
-    _edit_card(card, triage_transport._get_mail(str(card["uid"])), flags, "")
+    try:
+        mail = triage_transport._get_mail(str(card["uid"]))
+    except triage_gate.GateError:  # moved or deleted: the card is drawn from the ledger alone
+        mail = {}
+    _edit_card(card, mail, flags, "")
     triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]), flags=",".join(flags),
                                   handled_at=triage_core.utc_now(), handled_by=by)
     return "handled"

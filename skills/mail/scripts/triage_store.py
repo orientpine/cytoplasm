@@ -315,7 +315,8 @@ def reply_waiting_cards(db_path: Path, *, since: str) -> list[dict[str, int | st
         rows = connection.execute(
             f"SELECT {_CARD_SELECT}, r.sent_at FROM digest_items i "
             "JOIN digest_runs r ON r.run_id = i.run_id "
-            "WHERE i.replied_at = '' AND i.handled_at = '' ORDER BY i.run_id, i.item_no",
+            "WHERE i.replied_at = '' AND i.handled_at = '' AND i.flags LIKE '%reply_needed%' "
+            "ORDER BY i.run_id, i.item_no",
         ).fetchall()
     floor = _instant(since)
     return [
@@ -341,11 +342,15 @@ def mark_digest_card(
     db_path: Path, run_id: int, item_no: int, *, flags: str,
     replied_at: str = "", handled_at: str = "", handled_by: str = "",
 ) -> None:
-    """Record that a card now says 회신 완료 or 처리됨 (written after the card edit landed)."""
+    """Record that a card now says 회신 완료 or 처리됨 (written after the card edit landed).
+
+    Only a card not yet marked is written, so a digest run and ``digest-handled`` racing on
+    one card never erase each other's mark.
+    """
     with _connect(db_path) as connection:
         connection.execute(
             "UPDATE digest_items SET flags = ?, replied_at = ?, handled_at = ?, handled_by = ? "
-            "WHERE run_id = ? AND item_no = ?",
+            "WHERE run_id = ? AND item_no = ? AND replied_at = '' AND handled_at = ''",
             (flags, replied_at, handled_at, handled_by, run_id, item_no),
         )
 

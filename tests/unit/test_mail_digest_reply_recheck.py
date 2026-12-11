@@ -56,6 +56,7 @@ class _Node:
         self.edits: list[tuple[str, str, str]] = []
         self.edit_error: Exception | None = None
         self.archived = False
+        self.rearchive_error = False
         self.thread_patches: list[dict] = []
         self.bodies = {"u-1": _body(_OWNER)}
         monkeypatch.setenv("TRIAGE_DB", str(self.db))
@@ -77,6 +78,8 @@ class _Node:
     def _api(self, method: str, path: str, payload: dict) -> dict:
         assert (method, path) == ("PATCH", "/channels/c-thread")
         self.thread_patches.append(payload)
+        if payload["archived"] and self.rearchive_error:
+            raise OSError("discord down")
         self.archived = bool(payload["archived"])
         return {}
 
@@ -180,6 +183,19 @@ def test_a_card_in_an_archived_thread_is_edited_and_the_thread_closed_again(node
     assert triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00") == []
 
 
+def test_a_failed_re_archive_still_counts_the_edit(
+    node: _Node, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed()
+    node.archived = True
+    node.rearchive_error = True
+    node.reply()
+    node.run()
+    assert len(node.edits) == 1
+    assert "CARD-THREAD-REARCHIVE-FAIL channel=c-thread" in capsys.readouterr().err
+    assert triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00") == []
+
+
 def test_an_unreadable_mail_is_logged_apart_from_a_card_edit_failure(
     node: _Node, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -249,6 +265,28 @@ def test_digest_handled_leaves_a_replied_card_as_it_is(
     assert _handled() == 0
     assert len(node.edits) == 1
     assert f"DIGEST-HANDLED key={_KEY} status=unchanged" in capsys.readouterr().out
+
+
+def test_digest_handled_marks_a_card_whose_mail_is_gone(
+    node: _Node, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node.seed()
+
+    def gone(uid: str) -> dict:
+        raise triage_gate.GateError("gone", 4)
+
+    monkeypatch.setattr(triage_digest.triage_transport, "_get_mail", gone)
+    assert _handled() == 0
+    [(_, _, content)] = node.edits
+    assert _heading(content).startswith("### 1. ✅ 처리됨")
+
+
+def test_digest_handled_needs_an_actor(node: _Node) -> None:
+    node.seed()
+    with pytest.raises(triage_gate.GateError) as refused:
+        _handled(by="  ")
+    assert refused.value.exit_code == 2
+    assert node.edits == []
 
 
 def test_digest_handled_is_refused_in_no_go_mode(node: _Node, monkeypatch: pytest.MonkeyPatch) -> None:

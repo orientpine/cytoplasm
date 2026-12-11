@@ -163,8 +163,12 @@ def edit_card(channel_id: str, message_id: str, content: str) -> None:
     try:
         edit_message(channel_id, message_id, content)
     finally:
-        with no_rate_limit_wait():
-            _api("PATCH", f"/channels/{channel_id}", {"archived": True})
+        try:
+            with no_rate_limit_wait():
+                _api("PATCH", f"/channels/{channel_id}", {"archived": True})
+        except Exception as error:  # noqa: BLE001 — the edit stands; only the thread stays open
+            print(f"CARD-THREAD-REARCHIVE-FAIL channel={channel_id} err={type(error).__name__}",
+                  file=sys.stderr)
 
 
 class _CardReply:

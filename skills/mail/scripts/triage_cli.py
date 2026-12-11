@@ -374,8 +374,10 @@ def cmd_digest_handled(args: argparse.Namespace) -> int:
     """A 회신 필요 mail dealt with without its own reply → its digest card says ✅ 처리됨."""
     if triage_mode.effective_mode() == "no-go":
         raise triage_gate.GateError("mail-mode=no-go — 다이제스트 비활성(W4-1N 분기)", 3)
-    key = args.key.strip()
-    status = triage_digest.mark_handled(key, by=args.by.strip())
+    key, by = args.key.strip(), args.by.strip()
+    if not by:
+        raise triage_gate.GateError("DIGEST-HANDLED-NO-ACTOR — --by 에 표시한 행위자를 적어야 한다", 2)
+    status = triage_digest.mark_handled(key, by=by)
     print(f"DIGEST-HANDLED key={key} status={status}")
     return 0
 
