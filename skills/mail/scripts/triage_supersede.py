@@ -1,4 +1,4 @@
-"""Close an undecided mail card without the owner: a newer draft, its requester, or a moved share.
+"""Close an undecided mail card: a newer draft, its requester, a moved share, or the owner's ⛔.
 
 Owner 2026-10-19 00:00 KST: revising one mail three times in one thread must not leave three
 live cards. Only compose drafts written from that same thread qualify (a digest thread holds
@@ -28,6 +28,7 @@ SHARE_MOVED = "drive-share-folder-moved"
 SHARE_MOVED_NOTICE = "⛔ 드라이브 공유 폴더가 바뀌어 닫은 카드 — 이 메일은 나가지 않습니다. 짱돌에게 새 카드를 요청해 주세요."
 AMENDED = "amended-with-attachments"
 AMENDED_NOTICE = "📎 첨부를 더한 새 판으로 대체됨 — 이 카드는 실행되지 않습니다. 아래 새 카드에서 승인해 주세요."
+CANCELLED_NOTICE = "⛔ 취소됨 — ⛔로 취소한 카드라 이 메일은 나가지 않습니다."
 #: Why a finished card can no longer be withdrawn, in the words the requester reads (2026-11-27:
 #: 4803bb, already replaced by 877274, was refused with only "상태=expired").
 _FINISHED = {
@@ -158,6 +159,15 @@ def _close(record: dict, reason: str = REASON, notice: str = NOTICE, extra: dict
         return True
 
 
+def cancel_by_owner(record: dict, by: str) -> dict:
+    """Record the owner's ⛔ and mark the card cancelled, like a withdrawn or replaced card (2026-12-11)."""
+    message_id = str(record.get("message_id") or "")
+    cancelled = triage_gate.cancel_draft(str(record["id"]), message_id, by)
+    if message_id and record.get("channel_id"):
+        _mark(str(record["channel_id"]), message_id, CANCELLED_NOTICE)
+    return cancelled
+
+
 def withdraw(draft_id: str, reason: str, by: str) -> dict:
     """Expire one pending card its requester no longer wants; refuse anything the owner decided."""
     path = triage_gate._draft_path(draft_id)
@@ -199,7 +209,8 @@ def _not_pending(draft_id: str, record: dict) -> str:
     if status == "expired":
         why = _FINISHED.get(reason, reason or "사유 기록 없음")
     else:
-        why = {"executed": "이미 발송됨", "blocked": "발송이 막혀 멈춤"}.get(status, status)
+        why = {"executed": "이미 발송됨", "blocked": "발송이 막혀 멈춤",
+               "cancelled": "형이 ⛔로 이미 취소한 카드, 거둘 것 없음"}.get(status, status)
     newer = record.get("superseded_by")
     tail = f" 새 카드는 {newer} 입니다(거두려면 그 id로)." if newer else ""
     return f"카드 {draft_id} 상태={status} ({why}) — 대기 중인 카드만 거둘 수 있습니다.{tail}"

@@ -2,7 +2,7 @@
 
 NO reply is ever sent before an owner confirmation (triage_confirm has the two
 transports). This module owns the draft lifecycle — create, bind the approval
-message, load, expire, discard — plus the paths every surface writes to, and it
+message, load, expire, cancel, discard — plus the paths every surface writes to, and it
 routes an approved draft to the backend its account requires:
 
   provider="gmail"  → ``triage_gate_gmail.execute_gmail_draft``
@@ -24,6 +24,7 @@ import os
 import secrets
 import subprocess
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -298,6 +299,24 @@ def discard_draft(draft_id: str) -> None:
     path.unlink()
 
 
+def cancel_draft(draft_id: str, message_id: str, by: str) -> dict:
+    """Keep the owner's ⛔ as a cancelled record, never deleting it (2026-12-11).
+
+    A deleted draft left the card looking live and a later withdraw could not tell "cancelled"
+    from "no such card" (ab9e73, aa8e84).
+    """
+    path = _draft_path(draft_id)
+    if path is None:
+        raise GateError(f"드래프트 없음: {draft_id}", 3)
+    current = json.loads(path.read_text(encoding="utf-8"))
+    if current.get("status") != "pending" or current.get("message_id", "") != message_id:
+        raise GateError("드래프트 취소 중 승인 바인딩 변경 감지 — 거부", 3)
+    record = {**current, "status": "cancelled", "cancelled_by": by,
+              "cancelled_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    write_json(path, record)
+    return record
+
+
 def expire_draft(draft_id: str, message_id: str, reason: str, extra: dict | None = None) -> None:
     """Make one still-bound pending draft terminal without recording owner approval."""
     path = _draft_path(draft_id)
@@ -320,7 +339,8 @@ def list_drafts() -> list[dict]:
 
 
 def has_draft_for(uid: str) -> bool:
-    return any(record.get("uid") == uid for record in list_drafts())
+    """A draft the owner cancelled with ⛔ leaves its mail open for a new draft, as when ⛔ deleted it."""
+    return any(record.get("uid") == uid and record.get("status") != "cancelled" for record in list_drafts())
 
 
 # ------------------------------------------------------------------ send

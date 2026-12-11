@@ -160,8 +160,8 @@ def test_watch_when_an_old_pending_draft_is_404_then_the_next_draft_still_sends(
     )
     monkeypatch.setattr(
         triage_gate,
-        "discard_draft",
-        lambda draft_id: pytest.fail(f"a 404 must not discard draft {draft_id}"),
+        "cancel_draft",
+        lambda draft_id, *_args: pytest.fail(f"a 404 must not cancel draft {draft_id}"),
     )
 
     # When: the production watch tick walks both drafts

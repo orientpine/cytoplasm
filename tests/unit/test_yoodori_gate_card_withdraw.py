@@ -69,8 +69,28 @@ def test_a_card_the_gate_posted_runs_only_the_withdraw_subcommand(node, line: st
 def test_a_card_the_gate_did_not_post_is_refused(node, line: str) -> None:
     put, _log = node
     put(DRAFT, "2026-10-26T09:47:37Z", line)
-    with pytest.raises(gate.Refused, match="YooDori"):
+    with pytest.raises(gate.Refused, match="짱돌이 올린 카드가 아님") as refused:
         gate.build(["card-withdraw", DRAFT, REASON])
+    assert "YooDori" not in str(refused.value)
+
+
+@pytest.mark.parametrize("status", ["cancelled", "executed", "expired", "blocked"])
+def test_a_decided_or_cancelled_card_has_nothing_to_withdraw(node, status: str) -> None:
+    # 2026-12-11: ab9e73 and aa8e84 were cancelled by the owner's ⛔ and refused as "not YooDori's card".
+    put, _log = node
+    put(DRAFT, "2026-10-26T09:47:37Z", "2026-10-26T09:49:00Z mail-compose rc=0 s=3.4")
+    path = gate.MAIL_DRAFTS / f"{DRAFT}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "status": status}), encoding="utf-8")
+    with pytest.raises(gate.Refused, match="거둘 것 없음") as refused:
+        gate.build(["card-withdraw", DRAFT, REASON])
+    assert status in str(refused.value)
+
+
+def test_a_card_with_no_draft_left_says_so_instead_of_whose_card(node) -> None:
+    _put, _log = node
+    with pytest.raises(gate.Refused, match="카드 기록 없음") as refused:
+        gate.build(["card-withdraw", DRAFT, REASON])
+    assert "YooDori" not in str(refused.value)
 
 
 def test_a_card_without_any_gate_log_is_refused(node) -> None:

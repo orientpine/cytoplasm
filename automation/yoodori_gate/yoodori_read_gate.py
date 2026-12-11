@@ -733,12 +733,25 @@ def posted_by_gate(draft_id: str) -> bool:
     return False
 
 
+def _draft_status(draft_id: str) -> str | None:
+    """The mail draft's status, or None when no readable record is left."""
+    try:
+        return str(json.loads((MAIL_DRAFTS / f"{draft_id}.json").read_text(encoding="utf-8")).get("status"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def card_withdraw(args: list[str]) -> list[str]:
     if len(args) < 2 or not _DRAFT_ID.fullmatch(args[0]) or any(w.startswith("-") for w in args[1:]):
         raise Refused("card-withdraw needs <draft id> <reason...>")
     reason = _text(args[1:], 200)
+    status = _draft_status(args[0])
+    if status is None:
+        raise Refused(f"카드 기록 없음: {args[0]} — 없는 카드이거나 기록이 지워진 카드(예전에 ⛔로 취소된 카드 등)라 거둘 것 없음")
+    if status != "pending":
+        raise Refused(f"카드 {args[0]} 는 이미 결정·취소된 카드(상태={status})라 거둘 것 없음")
     if not posted_by_gate(args[0]):
-        raise Refused("not a mail card YooDori posted through this gate (or no such card)")
+        raise Refused(f"카드 {args[0]} 는 짱돌이 올린 카드가 아님 — 짱돌은 자기가 올린 카드만 거둘 수 있음")
     return ["/usr/bin/python3", str(LIVE / "mail/scripts/triage_cli.py"), "withdraw",
             "--draft", args[0], "--reason", reason, "--by", "짱돌"]
 
