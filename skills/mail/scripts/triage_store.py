@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS digest_items (
     reply_key TEXT NOT NULL DEFAULT '',
     message_id TEXT NOT NULL DEFAULT '',
     channel_id TEXT NOT NULL DEFAULT '',
+    calendar_card TEXT NOT NULL DEFAULT '',
+    calendar_when TEXT NOT NULL DEFAULT '',
+    calendar_title TEXT NOT NULL DEFAULT '',
+    replied_at TEXT NOT NULL DEFAULT '',
+    handled_at TEXT NOT NULL DEFAULT '',
+    handled_by TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (run_id, item_no)
 );
 CREATE INDEX IF NOT EXISTS idx_digest_items_uid ON digest_items (uid);
@@ -88,6 +94,12 @@ _DIGEST_ITEM_ADDED_COLUMNS = (
     ("reply_key", "reply_key TEXT NOT NULL DEFAULT ''"),
     ("message_id", "message_id TEXT NOT NULL DEFAULT ''"),
     ("channel_id", "channel_id TEXT NOT NULL DEFAULT ''"),
+    ("calendar_card", "calendar_card TEXT NOT NULL DEFAULT ''"),
+    ("calendar_when", "calendar_when TEXT NOT NULL DEFAULT ''"),
+    ("calendar_title", "calendar_title TEXT NOT NULL DEFAULT ''"),
+    ("replied_at", "replied_at TEXT NOT NULL DEFAULT ''"),
+    ("handled_at", "handled_at TEXT NOT NULL DEFAULT ''"),
+    ("handled_by", "handled_by TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -173,8 +185,9 @@ def record_digest_run(db_path: Path, sent_at: str, items: list[dict[str, int | s
             connection.executemany(
                 "INSERT INTO digest_items "
                 "(run_id, item_no, uid, subject, sender_masked, sensitive, category, "
-                "flags, summary, note, recv_date, reply_key, message_id, channel_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "flags, summary, note, recv_date, reply_key, message_id, channel_id, "
+                "calendar_card, calendar_when, calendar_title) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         run_id,
@@ -191,6 +204,9 @@ def record_digest_run(db_path: Path, sent_at: str, items: list[dict[str, int | s
                         str(item.get("reply_key") or ""),
                         str(item.get("message_id") or ""),
                         str(item.get("channel_id") or ""),
+                        str(item.get("calendar_card") or ""),
+                        str(item.get("calendar_when") or ""),
+                        str(item.get("calendar_title") or ""),
                     )
                     for item in items
                 ],
@@ -275,6 +291,63 @@ def recent_digest_cards(db_path: Path, *, since: str) -> list[dict[str, int | st
         for row in rows
         if _instant(str(row[6])) >= floor
     ]
+
+
+_CARD_COLUMNS = (
+    "run_id", "item_no", "uid", "subject", "category", "flags", "summary", "note", "recv_date",
+    "reply_key", "message_id", "channel_id", "calendar_card", "calendar_when", "calendar_title",
+    "replied_at", "handled_at", "handled_by",
+)
+_CARD_SELECT = ", ".join(f"i.{column}" for column in _CARD_COLUMNS)
+
+
+def _card(row: tuple) -> dict[str, int | str]:
+    card: dict[str, int | str] = {column: str(value) for column, value in zip(_CARD_COLUMNS, row)}
+    card["run_id"], card["item_no"] = int(row[0]), int(row[1])
+    return card
+
+
+def reply_waiting_cards(db_path: Path, *, since: str) -> list[dict[str, int | str]]:
+    """Cards still showing 회신 필요 (no reply or handled mark) from runs sent at or after ``since``."""
+    if not db_path.exists():
+        return []
+    with _connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT {_CARD_SELECT}, r.sent_at FROM digest_items i "
+            "JOIN digest_runs r ON r.run_id = i.run_id "
+            "WHERE i.replied_at = '' AND i.handled_at = '' ORDER BY i.run_id, i.item_no",
+        ).fetchall()
+    floor = _instant(since)
+    return [
+        _card(row[:-1]) for row in rows
+        if "reply_needed" in str(row[5]).split(",") and _instant(str(row[-1])) >= floor
+    ]
+
+
+def digest_card(db_path: Path, reply_key: str) -> dict[str, int | str] | None:
+    """The newest digest card shown with this reply key, every stored field, or None."""
+    if not reply_key or not db_path.exists():
+        return None
+    with _connect(db_path) as connection:
+        row = connection.execute(
+            f"SELECT {_CARD_SELECT} FROM digest_items i WHERE i.reply_key = ? "
+            "ORDER BY i.run_id DESC LIMIT 1",
+            (reply_key,),
+        ).fetchone()
+    return _card(row) if row else None
+
+
+def mark_digest_card(
+    db_path: Path, run_id: int, item_no: int, *, flags: str,
+    replied_at: str = "", handled_at: str = "", handled_by: str = "",
+) -> None:
+    """Record that a card now says 회신 완료 or 처리됨 (written after the card edit landed)."""
+    with _connect(db_path) as connection:
+        connection.execute(
+            "UPDATE digest_items SET flags = ?, replied_at = ?, handled_at = ?, handled_by = ? "
+            "WHERE run_id = ? AND item_no = ?",
+            (flags, replied_at, handled_at, handled_by, run_id, item_no),
+        )
 
 
 def _instant(stamp: str) -> datetime:

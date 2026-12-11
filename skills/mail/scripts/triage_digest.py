@@ -29,6 +29,7 @@ _CATEGORY_BADGES = {"important": "🔴 중요", "normal": "🔵 일반", "spam":
 _FLAG_BADGES = {
     "reply_needed": "↩️ 회신 필요",
     "replied": "📤 회신함",
+    "handled": "☑️ 처리됨",
     "schedule_needed": "📅 일정",
     "budget": "💳 예산",
     "cc": "👀 참조(CC)",
@@ -54,6 +55,8 @@ _SUBJECT_LIMIT = 200
 _SUMMARY_LIMIT = 1200
 # Newest state.db rows (all folders) searched for the owner's own replies.
 _SENT_LOOKUP_LIMIT = 300
+#: Cards from runs this recent that still say 회신 필요 are checked again on every run.
+RECHECK_WINDOW: Final = timedelta(days=7)
 
 
 def _footer() -> str:
@@ -168,16 +171,7 @@ def build_item(
             purpose="digest_summary", uid_opaque=uid_opaque,
             error=error,
         )
-    owner = triage_recipient.owner_address()
-    role = triage_recipient.recipient_role(body, owner)
-    _to_addresses, cc_addresses = triage_recipient.parse_recipients(body)
-    cc_display = ""
-    if body.startswith("---"):
-        for line in body.split("---", 2)[1].splitlines():
-            key, separator, value = line.partition(":")
-            if separator and key.strip().lower() == "cc":
-                cc_display = mail_contacts.yaml_scalar(value)
-                break
+    role = triage_recipient.recipient_role(body, triage_recipient.owner_address())
     if role == "cc" and cls.reply_needed:  # 참조 수신 — 회신 대상 아님 (owner 2026-07-19)
         cls = replace(cls, reply_needed=False)
     mass_notice = bool(re.search(r"(?:^|[<\s])no-?reply@", sender, re.IGNORECASE)) and any(
@@ -210,7 +204,7 @@ def build_item(
         **shared,
         "subject": subject,
         "sender": sender,
-        "cc": cc_display if role != "unknown" else cc_addresses,
+        "cc": _cc_field(body, role),
         "summary": summary,
         "flags": flags,
         "replied_at": replied_at,
@@ -226,6 +220,18 @@ def build_item(
         "flags": ",".join(flags),
     }
     return dm_item, store_item
+
+
+def _cc_field(body: str, role: str) -> str | list[str]:
+    """The card's Cc: the front matter's display line, or the parsed addresses when the owner's role is unknown."""
+    if role == "unknown":
+        return triage_recipient.parse_recipients(body)[1]
+    if body.startswith("---"):
+        for line in body.split("---", 2)[1].splitlines():
+            key, separator, value = line.partition(":")
+            if separator and key.strip().lower() == "cc":
+                return mail_contacts.yaml_scalar(value)
+    return ""
 
 
 def _sanitize_inline(text: str) -> str:
@@ -276,7 +282,10 @@ def _replied_mark(item: dict) -> str:
     """``✅ 회신 완료(MM-DD HH:MM)`` before the title of a mail the owner already answered, else ''.
 
     The small ``📤 회신함`` badge alone was missed (owner 2026-11-14), so the card says it first.
+    A mail dealt with inside another reply says ``✅ 처리됨`` (``digest-handled``, 2026-12-11).
     """
+    if "handled" in item["flags"]:
+        return "✅ 처리됨"
     if "replied" not in item["flags"]:
         return ""
     stamp = _kst_stamp(str(item.get("replied_at") or ""))
@@ -316,10 +325,11 @@ def render_item(item: dict, *, kst_now: datetime) -> str:
     """
     subject = _clip(_sanitize_inline(str(item["subject"])), _SUBJECT_LIMIT)
     mark = _replied_mark(item)
+    key = str(item.get("reply_key") or "") or reply_key(kst_now, int(item["item_no"]))
     lines = [
         f"### {item['item_no']}. " + (f"{mark} · " if mark else "") + subject,
         f"-# 📄 누르면 전문 · ✍️ 누르면 회신 초안 · ↩️ 답장하면 지시대로 초안 · "
-        f"회신 키 `{reply_key(kst_now, int(item['item_no']))}`",
+        f"회신 키 `{key}`",
         _badge_line(item),
         f"> 요약 · {_clip(_sanitize_inline(str(item['summary'])), _SUMMARY_LIMIT)}",
     ]
@@ -567,6 +577,79 @@ def _ran_today(db: Path, kst_now: datetime) -> bool:
     return triage_store.digest_run_count_since(db, since=midnight.astimezone(UTC).isoformat()) > 0
 
 
+def _card_flags(flags: str, mark: str) -> tuple[str, ...]:
+    """A stored card's flags with 회신 필요 swapped for ``mark``, in ``build_item``'s order."""
+    stored = [flag for flag in flags.split(",") if flag and flag != "reply_needed"]
+    tail = ("cc", _CLASSIFY_FAILED_FLAG)
+    return (*(f for f in stored if f not in tail), mark, *(f for f in stored if f in tail))
+
+
+def _edit_card(card: dict, mail: dict, flags: tuple[str, ...], replied_at: str) -> None:
+    """Re-render one posted card from the ledger and its mail, and put it in place of the old one."""
+    body = str(mail.get("body") or "")
+    role = triage_recipient.recipient_role(body, triage_recipient.owner_address())
+    item = {**card, "flags": flags, "replied_at": replied_at,
+            "sender": str(mail.get("sender") or ""), "cc": _cc_field(body, role)}
+    if card["message_id"] and card["channel_id"]:
+        triage_confirm.edit_message(
+            str(card["channel_id"]), str(card["message_id"]),
+            render_item(item, kst_now=datetime.now(ZoneInfo("Asia/Seoul"))),
+        )
+
+
+def recheck_replies(db: Path, cards: list[dict], sent_mails: list[dict]) -> int:
+    """Turn earlier 회신 필요 cards the owner has answered since into ✅ 회신 완료; return how many.
+
+    The reply check used to run once, when a mail first joined a digest, so a reply sent
+    after that run left its card at 회신 필요 (owner 2026-12-11 "회신 완료 하지 않았어?").
+    Every run looks again with the same check. The card is edited first and the ledger
+    written after, so a failed edit is tried again on the next run; one card's failure
+    never stops the others.
+    """
+    marked = 0
+    for card in cards:
+        subject, received = str(card["subject"]), str(card["recv_date"])
+        if not triage_recipient.reply_candidates(subject, received, sent_mails):
+            continue
+        try:
+            mail = {"subject": subject, "date": received,
+                    **triage_transport._get_mail(str(card["uid"]))}
+            replied_at = _owner_replied_at(mail, sent_mails)
+            if not replied_at:
+                continue
+            flags = _card_flags(str(card["flags"]), "replied")
+            _edit_card(card, mail, flags, replied_at)
+            triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]),
+                                          flags=",".join(flags), replied_at=replied_at)
+        except Exception as error:  # noqa: BLE001 — the card keeps 회신 필요 and is tried next run
+            print(f"DIGEST-RECHECK-FAIL key={card['reply_key']} err={type(error).__name__}",
+                  file=sys.stderr)
+            continue
+        marked += 1
+    return marked
+
+
+def mark_handled(reply_key_text: str, *, by: str) -> str:
+    """Mark a 회신 필요 card ✅ 처리됨 by its reply key: ``handled``, or ``unchanged`` when it needs no mark.
+
+    For a mail dealt with without a reply of its own (its attachment used in another reply,
+    2026-12-11), which no sent-mail check can see. The card is edited first and the ledger
+    written after; an unknown key is refused.
+    """
+    db = triage_gate.db_path()
+    card = triage_store.digest_card(db, reply_key_text)
+    if card is None:
+        raise triage_gate.GateError(
+            f"DIGEST-HANDLED-UNKNOWN key={reply_key_text} — 다이제스트에 없는 회신 키", 3)
+    if card["replied_at"] or card["handled_at"] or "reply_needed" not in str(card["flags"]).split(","):
+        return "unchanged"
+    flags = _card_flags(str(card["flags"]), "handled")
+    _edit_card(card, triage_transport._get_mail(str(card["uid"])), flags, "")
+    triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]), flags=",".join(flags),
+                                  handled_at=triage_core.utc_now(), handled_by=by)
+    return "handled"
+
+
 def run_digest(*, limit: int, sync: bool, dry_run: bool) -> int:
     """One digest tick: list → select → build → DM first → record after.
 
@@ -593,8 +676,10 @@ def run_digest(*, limit: int, sync: bool, dry_run: bool) -> int:
         mails = triage_transport._list_mails(limit, False)
         sync_failed = True
     selected = select_new_mails(mails, digested, processed)
+    waiting = [] if dry_run else triage_store.reply_waiting_cards(
+        db, since=(datetime.now(UTC) - RECHECK_WINDOW).isoformat())
     try:
-        sent_mails = triage_transport._sent_mails(_SENT_LOOKUP_LIMIT) if selected else []
+        sent_mails = triage_transport._sent_mails(_SENT_LOOKUP_LIMIT) if selected or waiting else []
     except Exception as error:  # noqa: BLE001 — fail-open: keep 회신 필요, say why on stderr
         sent_mails = []
         print(f"DIGEST-SENT-LOOKUP-FAIL {type(error).__name__}", file=sys.stderr)
@@ -617,6 +702,8 @@ def run_digest(*, limit: int, sync: bool, dry_run: bool) -> int:
             _DEFER_SCHEDULE.reset(defer)
         dm_items.append(dm_item)
         store_items.append(store_item)
+    if waiting:
+        print(f"DIGEST-RECHECK replied={recheck_replies(db, waiting, sent_mails)}")
     parts = render_digest_parts(dm_items, kst_now=kst_now)
     if sync_failed:
         parts[0] = "⚠️ mailon 동기화 실패 — 로컬 DB 기준 (재인증 필요할 수 있음)\n" + parts[0]
@@ -645,7 +732,9 @@ def run_digest(*, limit: int, sync: bool, dry_run: bool) -> int:
     for dm_item, store_item, message_id in zip(dm_items, store_items, message_ids[1:], strict=True):
         if dm_item.get("schedule_text"):
             _delegate_after_post(dm_item, store_item, str(message_id or ""), card_channel, kst_now=kst_now)
-    for store_item, message_id in zip(store_items, message_ids[1:], strict=True):
+    for dm_item, store_item, message_id in zip(dm_items, store_items, message_ids[1:], strict=True):
+        store_item.update({field: dm_item.get(field) or "" for field in
+                           ("calendar_card", "calendar_when", "calendar_title")})
         store_item["reply_key"] = reply_key(kst_now, int(store_item["item_no"]))
         store_item["message_id"] = str(message_id or "")
         store_item["channel_id"] = card_channel

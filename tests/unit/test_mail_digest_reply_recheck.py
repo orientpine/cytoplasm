@@ -1,0 +1,213 @@
+"""Earlier digest cards catch up with what happened after their run (owner 2026-12-11).
+
+Owner: "회신 완료 하지 않았어?" — the reply check ran once, when a mail first joined a
+digest, so a reply sent after that run left its card at "↩️ 회신 필요". Each run now
+looks again at recent cards still waiting, and a mail handled through another reply can
+be marked "✅ 처리됨" by its reply key. New file: test_mail_digest.py is pinned by an FS3
+completion record (tests/AGENTS.md).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/mail/scripts"))
+
+import triage_cli  # noqa: E402
+import triage_confirm  # noqa: E402
+import triage_digest  # noqa: E402
+import triage_gate  # noqa: E402
+import triage_mode  # noqa: E402
+import triage_store  # noqa: E402
+
+from tests.unit.test_mail_digest_kst import host_zone as host_zone  # noqa: E402
+
+_OWNER = "owner@inst.example"
+_PARTNER = '"상대" <partner@corp.example>'
+_SUBJECT = "[기관] 부재사유 문의"
+_RECV = "2026-12-11T10:30:00"  # naive, as MailOn stores it on the node (KST)
+_KEY = "1211-1300-1"
+
+
+@pytest.fixture(autouse=True)
+def _seoul_host(host_zone) -> None:
+    host_zone("Asia/Seoul")
+
+
+def _body(to: str) -> str:
+    return f'---\nto: "{to}"\ncc: ""\n---\n\nSynthetic body'
+
+
+def _sent(uid: str, date: str, subject: str = "Re: " + _SUBJECT) -> dict:
+    return {"uid": uid, "folder": "sent", "subject": subject, "sender": _OWNER, "date": date}
+
+
+class _Node:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        self.db = tmp_path / "triage.db"
+        self.sent: list[dict] = []
+        self.edits: list[tuple[str, str, str]] = []
+        self.edit_error: Exception | None = None
+        self.bodies = {"u-1": _body(_OWNER)}
+        monkeypatch.setenv("TRIAGE_DB", str(self.db))
+        monkeypatch.setenv("MAILON_ID", _OWNER)
+        monkeypatch.setattr(triage_mode, "effective_mode", lambda: "full-go")
+        transport = triage_digest.triage_transport
+        monkeypatch.setattr(transport, "_list_mails", lambda _limit, _sync: [])
+        monkeypatch.setattr(transport, "_sent_mails", lambda _limit: list(self.sent))
+        monkeypatch.setattr(transport, "_get_mail", self._get_mail)
+        monkeypatch.setattr(triage_confirm, "edit_message", self._edit)
+
+    def _get_mail(self, uid: str) -> dict:
+        if uid == "u-1":
+            return {"uid": uid, "subject": _SUBJECT, "sender": _PARTNER, "date": _RECV,
+                    "body": self.bodies[uid]}
+        return {"uid": uid, "body": self.bodies[uid]}
+
+    def _edit(self, channel_id: str, message_id: str, content: str) -> None:
+        if self.edit_error is not None:
+            raise self.edit_error
+        self.edits.append((channel_id, message_id, content))
+
+    def seed(self, *, flags: str = "reply_needed", sent_at: datetime | None = None,
+             note: str = "", calendar_card: str = "") -> None:
+        stamp = (sent_at or datetime.now(UTC)).isoformat()
+        triage_store.record_digest_run(self.db, stamp, [{
+            "item_no": 1, "uid": "u-1", "subject": _SUBJECT, "sender_masked": "h",
+            "category": "important", "flags": flags, "summary": "부재사유를 묻는 메일",
+            "note": note, "recv_date": _RECV, "reply_key": _KEY, "message_id": "m-1",
+            "channel_id": "c-thread", "calendar_card": calendar_card,
+            "calendar_when": "12/12(금) 10:00–11:00" if calendar_card else "",
+            "calendar_title": "점검 회의" if calendar_card else "",
+        }])
+
+    def reply(self, date: str = "2026-12-11T16:55:00") -> None:
+        self.sent.append(_sent("s-1", date))
+        self.bodies["s-1"] = _body("partner@corp.example")
+
+    def run(self) -> None:
+        assert triage_digest.run_digest(limit=10, sync=False, dry_run=False) == 0
+
+
+@pytest.fixture
+def node(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Node:
+    return _Node(monkeypatch, tmp_path)
+
+
+def _heading(content: str) -> str:
+    return content.splitlines()[0]
+
+
+def test_a_reply_sent_after_the_run_turns_the_earlier_card_to_replied(node: _Node) -> None:
+    # Given: the 13:00 card says 회신 필요; the owner answers at 16:55.
+    node.seed()
+    node.reply()
+
+    # When: the 19:00 run comes (no new mail).
+    node.run()
+
+    # Then: that card now says when it was answered, keeps its reply key and summary.
+    [(channel, message, content)] = node.edits
+    assert (channel, message) == ("c-thread", "m-1")
+    assert _heading(content) == "### 1. ✅ 회신 완료(12-11 16:55) · \\[기관\\] 부재사유 문의"
+    assert "📤 회신함 · 12-11 16:55" in content and "회신 필요" not in content
+    assert f"회신 키 `{_KEY}`" in content and "부재사유를 묻는 메일" in content
+    assert triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00") == []
+
+
+def test_a_card_is_edited_once(node: _Node) -> None:
+    node.seed()
+    node.reply()
+    node.run()
+    node.run()
+    assert len(node.edits) == 1
+
+
+def test_an_unanswered_card_is_left_alone_until_the_reply_comes(node: _Node) -> None:
+    node.seed()
+    node.run()
+    assert node.edits == []
+    node.reply()
+    node.run()
+    assert len(node.edits) == 1
+
+
+def test_a_failed_card_edit_is_tried_again_on_the_next_run(
+    node: _Node, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed()
+    node.reply()
+    node.edit_error = OSError("discord down")
+    node.run()
+    assert "DIGEST-RECHECK-FAIL" in capsys.readouterr().err
+    assert len(triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")) == 1
+
+    node.edit_error = None
+    node.run()
+    assert len(node.edits) == 1
+
+
+def test_a_card_older_than_the_window_is_not_checked(node: _Node) -> None:
+    node.seed(sent_at=datetime.now(UTC) - triage_digest.RECHECK_WINDOW - timedelta(hours=1))
+    triage_store.record_digest_run(node.db, datetime.now(UTC).isoformat(), [])
+    node.reply()
+    node.run()
+    assert node.edits == []
+
+
+def test_the_edited_card_keeps_its_calendar_link(node: _Node) -> None:
+    url = "https://discord.com/channels/1/2/3"
+    node.seed(note="calendar:d-1", calendar_card=url)
+    node.reply()
+    node.run()
+    [(_, _, content)] = node.edits
+    assert f"[승인 카드](<{url}>)" in content and "점검 회의" in content
+
+
+def _handled(key: str = _KEY, by: str = "짱돌") -> int:
+    return triage_cli.cmd_digest_handled(argparse.Namespace(key=key, by=by))
+
+
+def test_digest_handled_marks_the_card_handled_by_its_reply_key(
+    node: _Node, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Given: a 회신 필요 card whose mail was dealt with inside another reply.
+    node.seed()
+
+    # When: 짱돌 marks it handled by its reply key.
+    assert _handled() == 0
+
+    # Then: the card says so first, the ledger records who, and a later run leaves it alone.
+    [(channel, message, content)] = node.edits
+    assert (channel, message) == ("c-thread", "m-1")
+    assert _heading(content) == "### 1. ✅ 처리됨 · \\[기관\\] 부재사유 문의"
+    assert "회신 필요" not in content
+    assert f"DIGEST-HANDLED key={_KEY} status=handled" in capsys.readouterr().out
+    assert triage_store.digest_card(node.db, _KEY)["handled_by"] == "짱돌"
+    node.reply()
+    node.run()
+    assert len(node.edits) == 1
+
+
+def test_digest_handled_leaves_a_replied_card_as_it_is(
+    node: _Node, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed()
+    node.reply()
+    node.run()
+    assert _handled() == 0
+    assert len(node.edits) == 1
+    assert f"DIGEST-HANDLED key={_KEY} status=unchanged" in capsys.readouterr().out
+
+
+def test_digest_handled_refuses_an_unknown_key(node: _Node) -> None:
+    node.seed()
+    with pytest.raises(triage_gate.GateError) as refused:
+        _handled(key="0101-0900-9")
+    assert refused.value.exit_code == 3
+    assert node.edits == []
