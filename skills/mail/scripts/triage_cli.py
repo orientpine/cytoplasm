@@ -370,6 +370,18 @@ def cmd_digest(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_digest_handled(args: argparse.Namespace) -> int:
+    """A 회신 필요 mail dealt with without its own reply → its digest card says ✅ 처리됨."""
+    if triage_mode.effective_mode() == "no-go":
+        raise triage_gate.GateError("mail-mode=no-go — 다이제스트 비활성(W4-1N 분기)", 3)
+    key, by = args.key.strip(), args.by.strip()
+    if not by:
+        raise triage_gate.GateError("DIGEST-HANDLED-NO-ACTOR — --by 에 표시한 행위자를 적어야 한다", 2)
+    status = triage_digest.mark_handled(key, by=by)
+    print(f"DIGEST-HANDLED key={key} status={status}")
+    return 0
+
+
 def cmd_digest_items(args: argparse.Namespace) -> int:
     items = triage_store.latest_digest_items(triage_gate.db_path(), args.run)
     if not items:
@@ -899,6 +911,14 @@ def build_parser() -> argparse.ArgumentParser:
     digest_items = sub.add_parser("digest-items", help="최근 다이제스트 항목 조회 (마스킹)")
     digest_items.add_argument("--run", type=int, default=None, help="조회할 다이제스트 run id")
     digest_items.set_defaults(func=cmd_digest_items)
+
+    handled = sub.add_parser(
+        "digest-handled",
+        help="다른 회신에서 처리한 회신 필요 메일의 다이제스트 카드를 '✅ 처리됨'으로 고침 (발송 0건)",
+    )
+    handled.add_argument("--key", required=True, help="카드의 회신 키 (예: 1211-1300-1)")
+    handled.add_argument("--by", required=True, help="표시한 행위자 (장부에만 남음)")
+    handled.set_defaults(func=cmd_digest_handled)
 
     watch = sub.add_parser("watch", help="프로덕션 cron tick: 승인/취소 처리 + 승인건 발송 (자동 초안 생성 없음)")
     watch.add_argument("--limit", type=int, default=10, help=argparse.SUPPRESS)

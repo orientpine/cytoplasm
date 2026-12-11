@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import importlib
 import json
 import os
 import sys
@@ -141,6 +142,32 @@ def post_approval_request(content: str, channel_id: str, *, reply_to: str = "") 
 
 def edit_message(channel_id: str, message_id: str, content: str) -> None:
     _api("PATCH", f"/channels/{channel_id}/messages/{message_id}", {"content": content})
+
+
+def edit_card(channel_id: str, message_id: str, content: str) -> None:
+    """Edit a posted card; one inside an archived thread is edited after reopening the thread.
+
+    Discord refuses an edit in an archived thread (400, code 50083), and an earlier day's digest
+    thread usually is one. The thread is reopened without a rename (so the rename limit never
+    applies), the card edited, and the thread archived again as it was. These calls wait out a
+    429 like any other: a run may reopen one thread for several cards in a row.
+    """
+    try:
+        edit_message(channel_id, message_id, content)
+        return
+    except HTTPError as error:
+        supersede = importlib.import_module("triage_supersede")
+        if error.code != 400 or supersede._discord_code(error) != supersede.ARCHIVED_THREAD:  # noqa: SLF001
+            raise
+    _api("PATCH", f"/channels/{channel_id}", {"archived": False})
+    try:
+        edit_message(channel_id, message_id, content)
+    finally:
+        try:
+            _api("PATCH", f"/channels/{channel_id}", {"archived": True})
+        except Exception as error:  # noqa: BLE001 — the edit stands; only the thread stays open
+            print(f"CARD-THREAD-REARCHIVE-FAIL channel={channel_id} err={type(error).__name__}",
+                  file=sys.stderr)
 
 
 class _CardReply:
