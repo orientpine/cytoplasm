@@ -149,7 +149,8 @@ def edit_card(channel_id: str, message_id: str, content: str) -> None:
 
     Discord refuses an edit in an archived thread (400, code 50083), and an earlier day's digest
     thread usually is one. The thread is reopened without a rename (so the rename limit never
-    applies), the card edited, and the thread archived again as it was.
+    applies), the card edited, and the thread archived again as it was. These calls wait out a
+    429 like any other: a run may reopen one thread for several cards in a row.
     """
     try:
         edit_message(channel_id, message_id, content)
@@ -158,14 +159,12 @@ def edit_card(channel_id: str, message_id: str, content: str) -> None:
         supersede = importlib.import_module("triage_supersede")
         if error.code != 400 or supersede._discord_code(error) != supersede.ARCHIVED_THREAD:  # noqa: SLF001
             raise
-    with no_rate_limit_wait():
-        _api("PATCH", f"/channels/{channel_id}", {"archived": False})
+    _api("PATCH", f"/channels/{channel_id}", {"archived": False})
     try:
         edit_message(channel_id, message_id, content)
     finally:
         try:
-            with no_rate_limit_wait():
-                _api("PATCH", f"/channels/{channel_id}", {"archived": True})
+            _api("PATCH", f"/channels/{channel_id}", {"archived": True})
         except Exception as error:  # noqa: BLE001 — the edit stands; only the thread stays open
             print(f"CARD-THREAD-REARCHIVE-FAIL channel={channel_id} err={type(error).__name__}",
                   file=sys.stderr)

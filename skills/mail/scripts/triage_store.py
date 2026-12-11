@@ -186,8 +186,8 @@ def record_digest_run(db_path: Path, sent_at: str, items: list[dict[str, int | s
                 "INSERT INTO digest_items "
                 "(run_id, item_no, uid, subject, sender_masked, sensitive, category, "
                 "flags, summary, note, recv_date, reply_key, message_id, channel_id, "
-                "calendar_card, calendar_when, calendar_title) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "calendar_card, calendar_when, calendar_title, replied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         run_id,
@@ -207,6 +207,7 @@ def record_digest_run(db_path: Path, sent_at: str, items: list[dict[str, int | s
                         str(item.get("calendar_card") or ""),
                         str(item.get("calendar_when") or ""),
                         str(item.get("calendar_title") or ""),
+                        str(item.get("replied_at") or ""),
                     )
                     for item in items
                 ],
@@ -336,6 +337,16 @@ def digest_card(db_path: Path, reply_key: str) -> dict[str, int | str] | None:
             (reply_key,),
         ).fetchone()
     return _card(row) if row else None
+
+
+def digest_card_marked(db_path: Path, run_id: int, item_no: int) -> bool:
+    """Whether this card already says 회신 완료 or 처리됨 in the ledger."""
+    with _connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT replied_at, handled_at FROM digest_items WHERE run_id = ? AND item_no = ?",
+            (run_id, item_no),
+        ).fetchone()
+    return bool(row and (row[0] or row[1]))
 
 
 def mark_digest_card(

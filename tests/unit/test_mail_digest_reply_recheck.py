@@ -57,6 +57,7 @@ class _Node:
         self.edit_error: Exception | None = None
         self.archived = False
         self.rearchive_error = False
+        self.failing_messages: dict[str, Exception] = {}
         self.thread_patches: list[dict] = []
         self.bodies = {"u-1": _body(_OWNER)}
         monkeypatch.setenv("TRIAGE_DB", str(self.db))
@@ -70,9 +71,9 @@ class _Node:
         monkeypatch.setattr(triage_confirm, "_api", self._api)
 
     def _get_mail(self, uid: str) -> dict:
-        if uid == "u-1":
+        if uid.startswith("u-"):
             return {"uid": uid, "subject": _SUBJECT, "sender": _PARTNER, "date": _RECV,
-                    "body": self.bodies[uid]}
+                    "body": self.bodies.get(uid, _body(_OWNER))}
         return {"uid": uid, "body": self.bodies[uid]}
 
     def _api(self, method: str, path: str, payload: dict) -> dict:
@@ -86,22 +87,25 @@ class _Node:
     def _edit(self, channel_id: str, message_id: str, content: str) -> None:
         if self.edit_error is not None:
             raise self.edit_error
+        if message_id in self.failing_messages:
+            raise self.failing_messages[message_id]
         if self.archived:
             raise HTTPError("https://discord.invalid", 400, "Bad Request", None,  # type: ignore[arg-type]
                             io.BytesIO(b'{"code": 50083}'))
         self.edits.append((channel_id, message_id, content))
 
     def seed(self, *, flags: str = "reply_needed", sent_at: datetime | None = None,
-             note: str = "", calendar_card: str = "") -> None:
+             note: str = "", calendar_card: str = "", cards: int = 1, message_id: str = "m-1") -> None:
         stamp = (sent_at or datetime.now(UTC)).isoformat()
         triage_store.record_digest_run(self.db, stamp, [{
-            "item_no": 1, "uid": "u-1", "subject": _SUBJECT, "sender_masked": "h",
+            "item_no": n, "uid": f"u-{n}", "subject": _SUBJECT, "sender_masked": "h",
             "category": "important", "flags": flags, "summary": "부재사유를 묻는 메일",
-            "note": note, "recv_date": _RECV, "reply_key": _KEY, "message_id": "m-1",
+            "note": note, "recv_date": _RECV, "reply_key": _KEY[:-1] + str(n),
+            "message_id": message_id if n == 1 else f"m-{n}",
             "channel_id": "c-thread", "calendar_card": calendar_card,
             "calendar_when": "12/12(금) 10:00–11:00" if calendar_card else "",
             "calendar_title": "점검 회의" if calendar_card else "",
-        }])
+        } for n in range(1, cards + 1)])
 
     def reply(self, date: str = "2026-12-11T16:55:00") -> None:
         self.sent.append(_sent("s-1", date))
@@ -214,6 +218,121 @@ def test_an_unreadable_mail_is_logged_apart_from_a_card_edit_failure(
     assert node.edits == []
 
 
+def test_one_card_failing_never_stops_the_next(node: _Node) -> None:
+    node.seed(cards=2)
+    node.failing_messages["m-1"] = OSError("discord down")
+    node.reply()
+    node.run()
+    assert [message for _, message, _ in node.edits] == ["m-2"]
+    waiting = triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")
+    assert [card["message_id"] for card in waiting] == ["m-1"]
+
+
+def test_an_unexpected_mail_read_error_never_stops_the_run(
+    node: _Node, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed(cards=2)
+    node.reply()
+    real = node._get_mail
+
+    def flaky(uid: str) -> dict:
+        if uid == "u-1":
+            raise TimeoutError("slow")
+        return real(uid)
+
+    monkeypatch.setattr(triage_digest.triage_transport, "_get_mail", flaky)
+    node.run()
+    assert [message for _, message, _ in node.edits] == ["m-2"]
+    assert f"key={_KEY} reason=mail-read err=TimeoutError" in capsys.readouterr().err
+
+
+def test_another_discord_refusal_is_not_taken_for_an_archived_thread(node: _Node) -> None:
+    node.seed()
+    node.failing_messages["m-1"] = HTTPError(
+        "https://discord.invalid", 400, "Bad Request", None,  # type: ignore[arg-type]
+        io.BytesIO(b'{"code": 50035}'))
+    node.reply()
+    node.run()
+    assert node.thread_patches == []
+    assert len(triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")) == 1
+
+
+def test_an_edit_failing_after_the_thread_reopened_closes_it_again(
+    node: _Node, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node.seed()
+    node.archived = True
+    node.reply()
+    real = node._edit
+    calls = []
+
+    def edit_then_fail(channel_id: str, message_id: str, content: str) -> None:
+        calls.append(message_id)
+        if len(calls) == 2:
+            raise OSError("discord down")
+        real(channel_id, message_id, content)
+
+    monkeypatch.setattr(triage_confirm, "edit_message", edit_then_fail)
+    node.run()
+    assert node.thread_patches == [{"archived": False}, {"archived": True}]
+    assert len(triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")) == 1
+
+
+def test_a_dry_run_edits_no_card(node: _Node) -> None:
+    node.seed()
+    node.reply()
+    assert triage_digest.run_digest(limit=10, sync=False, dry_run=True) == 0
+    assert node.edits == []
+
+
+def test_a_card_marked_handled_after_the_run_read_its_list_is_left_alone(node: _Node) -> None:
+    node.seed()
+    node.reply()
+    stale = triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")
+    assert _handled() == 0
+    assert triage_digest.recheck_replies(node.db, stale, node.sent) == 0
+    [(_, _, content)] = node.edits
+    assert _heading(content).startswith("### 1. ✅ 처리됨")
+
+
+def test_other_flags_keep_their_place_around_the_new_mark() -> None:
+    assert triage_digest._card_flags("schedule_needed,reply_needed,cc,classification_failed", "replied") == (
+        "schedule_needed", "replied", "cc", "classification_failed")
+
+
+def test_a_new_digest_stores_what_a_later_card_edit_needs(
+    node: _Node, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a new reply-needed mail with a dated meeting, delivered into the day's thread.
+    import triage_core
+    import triage_digest_thread
+    import triage_llm
+
+    url = "https://discord.com/channels/1/2/3"
+    monkeypatch.setattr(triage_digest.triage_transport, "_list_mails", lambda _limit, _sync: [
+        {"uid": "u-9", "subject": _SUBJECT, "sender": _PARTNER, "date": _RECV}])
+    monkeypatch.setattr(triage_llm, "summarize", lambda **kwargs: "요약")
+    monkeypatch.setattr(triage_llm, "classify", lambda **kwargs: (triage_core.Classification(
+        category="important", reply_needed=True, schedule_needed=True, budget=False,
+        schedule_text="12/12 10시 회의", reason="synthetic"), "stub"))
+    monkeypatch.setattr(triage_digest.triage_transport, "_delegate_schedule", lambda *a, **k: (
+        triage_digest.triage_transport.ScheduleNote(
+            "calendar:d-1", card_url=url, start="2026-12-12T10:00:00+09:00",
+            end="2026-12-12T11:00:00+09:00", title="점검 회의")))
+    monkeypatch.setattr(triage_digest, "_deliver", lambda parts, items, now: (["m-0", "m-9"], "c-thread"))
+    monkeypatch.setattr(triage_digest, "_attach_reactions", lambda channel, message: None)
+    monkeypatch.setattr(triage_digest_thread, "opened_before", lambda now: "")
+    monkeypatch.setattr(triage_digest_thread, "settle", lambda: None)
+
+    # When: the digest runs.
+    node.run()
+
+    # Then: the ledger keeps the calendar card link for a later re-render.
+    [card] = triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00")
+    assert (card["message_id"], card["calendar_card"], card["calendar_title"]) == ("m-9", url, "점검 회의")
+    assert card["calendar_when"] == "12/12(토) 10:00–11:00"
+
+
 def test_a_card_older_than_the_window_is_not_checked(node: _Node) -> None:
     node.seed(sent_at=datetime.now(UTC) - triage_digest.RECHECK_WINDOW - timedelta(hours=1))
     triage_store.record_digest_run(node.db, datetime.now(UTC).isoformat(), [])
@@ -279,6 +398,31 @@ def test_digest_handled_marks_a_card_whose_mail_is_gone(
     assert _handled() == 0
     [(_, _, content)] = node.edits
     assert _heading(content).startswith("### 1. ✅ 처리됨")
+
+
+def test_digest_handled_without_a_posted_card_says_ledger_only(
+    node: _Node, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed(message_id="")
+    assert _handled() == 0
+    assert node.edits == []
+    assert f"DIGEST-HANDLED key={_KEY} status=ledger-only" in capsys.readouterr().out
+
+
+def test_digest_handled_leaves_the_ledger_when_the_card_edit_fails(node: _Node) -> None:
+    node.seed()
+    node.edit_error = OSError("discord down")
+    with pytest.raises(OSError):
+        _handled()
+    assert triage_store.digest_card(node.db, _KEY)["handled_at"] == ""
+
+
+def test_digest_handled_reopens_an_archived_thread(node: _Node) -> None:
+    node.seed()
+    node.archived = True
+    assert _handled() == 0
+    assert node.thread_patches == [{"archived": False}, {"archived": True}]
+    assert len(node.edits) == 1
 
 
 def test_digest_handled_needs_an_actor(node: _Node) -> None:
