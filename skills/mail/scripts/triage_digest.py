@@ -603,13 +603,12 @@ def _edit_card(card: dict, mail: dict, flags: tuple[str, ...], replied_at: str) 
 
 
 @contextlib.contextmanager
-def _card_mark_lock() -> Iterator[None]:
-    """One marker at a time: a digest run and ``digest-handled`` never edit one card both ways."""
+def _card_mark_lock(db: Path) -> Iterator[None]:
+    """One marker at a time per ledger: a digest run and ``digest-handled`` never edit one card both ways."""
     import fcntl
 
-    lock_dir = triage_gate.gate_dir()
-    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (lock_dir / "digest-card-mark.lock").open("a") as lock:
+    db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with db.with_name(db.name + ".card-mark.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -625,8 +624,6 @@ def _recheck_card(db: Path, card: dict, sent_mails: list[dict]) -> bool:
     subject, received = str(card["subject"]), str(card["recv_date"])
     if not triage_recipient.reply_candidates(subject, received, sent_mails):
         return False
-    if triage_store.digest_card_marked(db, int(card["run_id"]), int(card["item_no"])):
-        return False  # digest-handled marked it after this run read the list
     try:
         fetched = triage_transport._get_mail(str(card["uid"]))
     except triage_gate.GateError:  # moved or deleted
@@ -641,15 +638,18 @@ def _recheck_card(db: Path, card: dict, sent_mails: list[dict]) -> bool:
     if not replied_at:
         return False
     flags = _card_flags(str(card["flags"]), "replied")
-    try:
-        _edit_card(card, mail, flags, replied_at)
-    except Exception as error:  # noqa: BLE001 — the card keeps 회신 필요 and is tried next run
-        return _recheck_fail(card, "card-edit", error)
-    try:
-        triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]),
-                                      flags=",".join(flags), replied_at=replied_at)
-    except Exception as error:  # noqa: BLE001 — the next run edits the card again and writes it
-        return _recheck_fail(card, "ledger-write", error)
+    with _card_mark_lock(db):
+        if triage_store.digest_card_marked(db, int(card["run_id"]), int(card["item_no"])):
+            return False  # digest-handled marked it after this run read the list
+        try:
+            _edit_card(card, mail, flags, replied_at)
+        except Exception as error:  # noqa: BLE001 — the card keeps 회신 필요 and is tried next run
+            return _recheck_fail(card, "card-edit", error)
+        try:
+            triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]),
+                                          flags=",".join(flags), replied_at=replied_at)
+        except Exception as error:  # noqa: BLE001 — the next run edits the card again and writes it
+            return _recheck_fail(card, "ledger-write", error)
     return True
 
 
@@ -662,8 +662,7 @@ def recheck_replies(db: Path, cards: list[dict], sent_mails: list[dict]) -> int:
     written after, so a failed edit is tried again on the next run; one card's failure
     never stops the others or the run.
     """
-    with _card_mark_lock():
-        return sum(_recheck_card(db, card, sent_mails) for card in cards)
+    return sum(_recheck_card(db, card, sent_mails) for card in cards)
 
 
 def mark_handled(reply_key_text: str, *, by: str) -> str:
@@ -675,7 +674,7 @@ def mark_handled(reply_key_text: str, *, by: str) -> str:
     was posted to edit) or ``unchanged`` (already marked, or not a 회신 필요 card).
     """
     db = triage_gate.db_path()
-    with _card_mark_lock():
+    with _card_mark_lock(db):
         card = triage_store.digest_card(db, reply_key_text)
         if card is None:
             raise triage_gate.GateError(
@@ -683,10 +682,12 @@ def mark_handled(reply_key_text: str, *, by: str) -> str:
         if card["replied_at"] or card["handled_at"] or "reply_needed" not in str(card["flags"]).split(","):
             return "unchanged"
         flags = _card_flags(str(card["flags"]), "handled")
-        try:
-            mail = triage_transport._get_mail(str(card["uid"]))
-        except triage_gate.GateError:  # moved or deleted: the card is drawn from the ledger alone
-            mail = {}
+        mail: dict = {}
+        if card["message_id"] and card["channel_id"]:
+            try:
+                mail = triage_transport._get_mail(str(card["uid"]))
+            except triage_gate.GateError:  # moved or deleted: drawn from the ledger, no sender/Cc lines
+                mail = {}
         edited = _edit_card(card, mail, flags, "")
         triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]), flags=",".join(flags),
                                       handled_at=triage_core.utc_now(), handled_by=by)
@@ -745,7 +746,7 @@ def run_digest(*, limit: int, sync: bool, dry_run: bool) -> int:
             _DEFER_SCHEDULE.reset(defer)
         dm_items.append(dm_item)
         store_items.append(store_item)
-    if waiting:
+    if waiting and sent_mails:
         print(f"DIGEST-RECHECK replied={recheck_replies(db, waiting, sent_mails)}")
     parts = render_digest_parts(dm_items, kst_now=kst_now)
     if sync_failed:
