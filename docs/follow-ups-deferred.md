@@ -3,7 +3,7 @@
 ## 거둔 카드 표시 실패 조사에서 남긴 것 (2026-10-26, v2.7.3)
 
 - **게이트가 없는 초안 id 도 「유돌이 올린 카드가 아님」으로 거부한다** — 61ed4c 는 형 ⛔ 로 초안 파일이 지워진 뒤였는데 유돌에게는 `not a mail card YooDori posted` 로 보여 상태를 오해하게 했다 → `card_withdraw` 가 초안 파일이 없으면 「카드 없음(이미 형이 취소했거나 지워짐)」으로 따로 답한다. 영향: 유돌 설명 정확도 · 심각도 낮음.
-  ↳ 해소(소스, 2026-12-11): 형 ⛔ 는 초안 파일을 지우지 않고 `status=cancelled`·`cancelled_by`·`cancelled_at` 으로 남기며 카드 글을 「⛔ 취소됨」으로 고친다. `card_withdraw` 는 초안 상태를 먼저 보고 결정·취소된 카드는 「이미 결정·취소된 카드, 거둘 것 없음」, 기록이 없는 카드는 「카드 기록 없음」, 짱돌 카드가 아니면 「짱돌이 올린 카드가 아님」으로 답한다. 강제 `tests/unit/test_mail_owner_cancel_record.py`·`tests/unit/test_yoodori_gate_card_withdraw.py`([소개](기능소개/유돌-카드-거두기.md)).
+  ↳ 해소(소스, 2026-12-11): 형 ⛔ 는 초안 파일을 지우지 않고 `status=cancelled`·`cancelled_by`·`cancelled_at` 으로 남기며 카드 글을 「⛔ 취소됨」으로 고친다. `card_withdraw` 는 기록이 없는 카드를 「카드 기록 없음」, 짱돌 카드가 아니면 「짱돌이 올린 카드가 아님」으로 답하고, 짱돌 카드가 취소됐으면 메일 스킬이 「형이 ⛔로 이미 취소한 카드, 거둘 것 없음」으로 답한다. 강제 `tests/unit/test_mail_owner_cancel_record.py`·`tests/unit/test_yoodori_gate_card_withdraw.py`([소개](기능소개/유돌-카드-거두기.md)).
 
 ## 기관메일 수집 시간 초과 수리에서 남긴 것 (2026-10-21)
 

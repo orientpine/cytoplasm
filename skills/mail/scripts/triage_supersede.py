@@ -159,12 +159,19 @@ def _close(record: dict, reason: str = REASON, notice: str = NOTICE, extra: dict
         return True
 
 
-def cancel_by_owner(record: dict, by: str) -> dict:
-    """Record the owner's ⛔ and mark the card cancelled, like a withdrawn or replaced card (2026-12-11)."""
-    message_id = str(record.get("message_id") or "")
-    cancelled = triage_gate.cancel_draft(str(record["id"]), message_id, by)
-    if message_id and record.get("channel_id"):
-        _mark(str(record["channel_id"]), message_id, CANCELLED_NOTICE)
+def cancel_by_owner(record: dict, by: str) -> dict | None:
+    """Record the owner's ⛔ and mark the card cancelled, like a withdrawn or replaced card (2026-12-11).
+
+    Under the same lease as ``withdraw`` and ``_close``; None when another holder has the card this tick.
+    """
+    approval = import_module("triage_approval")
+    with approval.confirm_lease().hold(approval.approval_key(record)) as owned:
+        if not owned:
+            return None
+        message_id = str(record.get("message_id") or "")
+        cancelled = triage_gate.cancel_draft(str(record["id"]), message_id, by)
+        if message_id and record.get("channel_id"):
+            _mark(str(record["channel_id"]), message_id, CANCELLED_NOTICE)
     return cancelled
 
 

@@ -99,7 +99,7 @@ def _run_watch(monkeypatch: pytest.MonkeyPatch, draft: dict, users_by_emoji: dic
     monkeypatch.setattr(triage_confirm, "_api", _reaction_api(draft, users_by_emoji))
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _draft, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: notices.append(content))
     monkeypatch.setattr(triage_cli, "cmd_process", lambda _args: 0)
 
@@ -446,7 +446,7 @@ def test_watch_survives_transient_reaction_error(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(triage_confirm, "_api", rate_limited)
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _draft, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_cli, "cmd_process", lambda _args: 0)
 
     # When: the watch tick runs into the rate limit for this draft
@@ -589,7 +589,7 @@ def _run_origin_watch(
     )
     monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
     monkeypatch.setattr(triage_gate, "execute_draft", lambda _d, approval: sent.append(approval))
-    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id))
+    monkeypatch.setattr(triage_gate, "cancel_draft", lambda draft_id, _message_id, _by: discarded.append(draft_id) or {})
     monkeypatch.setattr(triage_confirm, "dm_owner", lambda content: dm_notices.append(content))
 
     class _ThreadTransport:

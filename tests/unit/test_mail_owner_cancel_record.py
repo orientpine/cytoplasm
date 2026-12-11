@@ -19,7 +19,7 @@ from tests.unit.test_mail_single_live_request import mail_env as mail_env
 
 
 @pytest.fixture
-def cancelled(card, monkeypatch: pytest.MonkeyPatch):
+def owner_pressed_cancel(card, monkeypatch: pytest.MonkeyPatch):
     fake, stored, writes, drafts = card
     api = mail.triage_confirm._api
 
@@ -33,8 +33,13 @@ def cancelled(card, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(mail.triage_confirm, "_api", owner_cancel)
     monkeypatch.setattr(mail.triage_mode, "effective_mode", lambda: "full-go")
-    assert mail.triage_cli.cmd_watch(argparse.Namespace()) == 0
     return fake, stored, writes, drafts
+
+
+@pytest.fixture
+def cancelled(owner_pressed_cancel):
+    assert mail.triage_cli.cmd_watch(argparse.Namespace()) == 0
+    return owner_pressed_cancel
 
 
 def test_owner_cancel_keeps_the_draft_as_cancelled_with_who_and_when(cancelled) -> None:
@@ -69,9 +74,33 @@ def test_withdrawing_a_cancelled_card_says_it_is_already_cancelled(cancelled) ->
 
 def test_a_cancelled_draft_leaves_its_mail_open_for_a_new_draft(mail_env) -> None:
     # Before, ⛔ deleted the file, so the same mail could be drafted again; a kept record must not block that.
-    drafts = mail_env[2]
     draft = mail._draft(uid="u-cancel")
     assert mail.triage_gate.has_draft_for("u-cancel")
-    path = drafts / f"{draft['id']}.json"
-    mail.triage_gate.write_json(path, {**mail._stored(drafts, draft["id"]), "status": "cancelled"})
+    mail.triage_gate.cancel_draft(draft["id"], "", mail.OWNER)
     assert not mail.triage_gate.has_draft_for("u-cancel")
+
+
+def test_a_cancel_refused_for_one_draft_fails_the_tick_without_stopping_it(owner_pressed_cancel, monkeypatch) -> None:
+    fake, stored, writes, drafts = owner_pressed_cancel
+    before = fake.contents[stored["message_id"]]
+
+    def changed_since_listed(*_args):
+        raise mail.triage_gate.GateError("드래프트 취소 중 승인 바인딩 변경 감지 — 거부", 3)
+
+    monkeypatch.setattr(mail.triage_gate, "cancel_draft", changed_since_listed)
+    assert mail.triage_cli.cmd_watch(argparse.Namespace()) == 3
+    assert mail._stored(drafts, stored["id"])["status"] == "pending"
+    assert fake.contents[stored["message_id"]] == before
+    assert not [p for m, path, p in writes if m == "POST" and path == f"/channels/{THREAD}/messages"]
+
+
+def test_a_card_another_holder_has_is_left_for_the_next_tick(owner_pressed_cancel) -> None:
+    fake, stored, _writes, drafts = owner_pressed_cancel
+    approval = mail.triage_approval
+    with approval.confirm_lease().hold(approval.approval_key(stored)) as owned:
+        assert owned
+        assert mail.triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert mail._stored(drafts, stored["id"])["status"] == "pending"
+    assert mail.triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert mail._stored(drafts, stored["id"])["status"] == "cancelled"
+    assert fake.contents[stored["message_id"]].startswith("⛔ 취소됨")

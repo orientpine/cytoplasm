@@ -629,7 +629,15 @@ def cmd_watch(_args: argparse.Namespace) -> int:
         if action == triage_confirm.CANCEL_EMOJI:
             import triage_supersede
 
-            triage_supersede.cancel_by_owner(draft, owner)
+            try:
+                cancelled = triage_supersede.cancel_by_owner(draft, owner)
+            except triage_gate.GateError as error:  # changed since listed (withdrawn, replaced): this draft only
+                failed_rc = max(failed_rc, error.exit_code)
+                print(f"CANCEL-REFUSED draft={draft['id']} {triage_core.redact(str(error))[:160]}", file=sys.stderr)
+                continue
+            if cancelled is None:
+                print(f"CANCEL-BUSY draft={draft['id']}")
+                continue
             _notify_cancelled(draft)
             print(f"CANCELLED draft={draft['id']} method=manual_reaction")
             continue
