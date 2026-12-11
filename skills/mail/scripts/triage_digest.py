@@ -591,7 +591,7 @@ def _edit_card(card: dict, mail: dict, flags: tuple[str, ...], replied_at: str) 
     item = {**card, "flags": flags, "replied_at": replied_at,
             "sender": str(mail.get("sender") or ""), "cc": _cc_field(body, role)}
     if card["message_id"] and card["channel_id"]:
-        triage_confirm.edit_message(
+        triage_confirm.edit_card(
             str(card["channel_id"]), str(card["message_id"]),
             render_item(item, kst_now=datetime.now(ZoneInfo("Asia/Seoul"))),
         )
@@ -614,6 +614,10 @@ def recheck_replies(db: Path, cards: list[dict], sent_mails: list[dict]) -> int:
         try:
             mail = {"subject": subject, "date": received,
                     **triage_transport._get_mail(str(card["uid"]))}
+        except triage_gate.GateError:  # moved or deleted: says so apart from a Discord failure
+            print(f"DIGEST-RECHECK-FAIL key={card['reply_key']} reason=mail-unreadable", file=sys.stderr)
+            continue
+        try:
             replied_at = _owner_replied_at(mail, sent_mails)
             if not replied_at:
                 continue
@@ -622,8 +626,8 @@ def recheck_replies(db: Path, cards: list[dict], sent_mails: list[dict]) -> int:
             triage_store.mark_digest_card(db, int(card["run_id"]), int(card["item_no"]),
                                           flags=",".join(flags), replied_at=replied_at)
         except Exception as error:  # noqa: BLE001 — the card keeps 회신 필요 and is tried next run
-            print(f"DIGEST-RECHECK-FAIL key={card['reply_key']} err={type(error).__name__}",
-                  file=sys.stderr)
+            print(f"DIGEST-RECHECK-FAIL key={card['reply_key']} reason=card-edit "
+                  f"err={type(error).__name__}", file=sys.stderr)
             continue
         marked += 1
     return marked

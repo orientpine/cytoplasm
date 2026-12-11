@@ -10,9 +10,11 @@ completion record (tests/AGENTS.md).
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -53,6 +55,8 @@ class _Node:
         self.sent: list[dict] = []
         self.edits: list[tuple[str, str, str]] = []
         self.edit_error: Exception | None = None
+        self.archived = False
+        self.thread_patches: list[dict] = []
         self.bodies = {"u-1": _body(_OWNER)}
         monkeypatch.setenv("TRIAGE_DB", str(self.db))
         monkeypatch.setenv("MAILON_ID", _OWNER)
@@ -62,6 +66,7 @@ class _Node:
         monkeypatch.setattr(transport, "_sent_mails", lambda _limit: list(self.sent))
         monkeypatch.setattr(transport, "_get_mail", self._get_mail)
         monkeypatch.setattr(triage_confirm, "edit_message", self._edit)
+        monkeypatch.setattr(triage_confirm, "_api", self._api)
 
     def _get_mail(self, uid: str) -> dict:
         if uid == "u-1":
@@ -69,9 +74,18 @@ class _Node:
                     "body": self.bodies[uid]}
         return {"uid": uid, "body": self.bodies[uid]}
 
+    def _api(self, method: str, path: str, payload: dict) -> dict:
+        assert (method, path) == ("PATCH", "/channels/c-thread")
+        self.thread_patches.append(payload)
+        self.archived = bool(payload["archived"])
+        return {}
+
     def _edit(self, channel_id: str, message_id: str, content: str) -> None:
         if self.edit_error is not None:
             raise self.edit_error
+        if self.archived:
+            raise HTTPError("https://discord.invalid", 400, "Bad Request", None,  # type: ignore[arg-type]
+                            io.BytesIO(b'{"code": 50083}'))
         self.edits.append((channel_id, message_id, content))
 
     def seed(self, *, flags: str = "reply_needed", sent_at: datetime | None = None,
@@ -152,6 +166,38 @@ def test_a_failed_card_edit_is_tried_again_on_the_next_run(
     assert len(node.edits) == 1
 
 
+def test_a_card_in_an_archived_thread_is_edited_and_the_thread_closed_again(node: _Node) -> None:
+    # Given: yesterday's digest thread is archived; the reply came this morning.
+    node.seed()
+    node.archived = True
+    node.reply()
+
+    node.run()
+
+    [(_, _, content)] = node.edits
+    assert _heading(content).startswith("### 1. ✅ 회신 완료(12-11 16:55)")
+    assert node.thread_patches == [{"archived": False}, {"archived": True}]
+    assert triage_store.reply_waiting_cards(node.db, since="2000-01-01T00:00:00+00:00") == []
+
+
+def test_an_unreadable_mail_is_logged_apart_from_a_card_edit_failure(
+    node: _Node, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    node.seed()
+    node.reply()
+    real = node._get_mail
+
+    def moved(uid: str) -> dict:
+        if uid == "u-1":
+            raise triage_gate.GateError("gone", 4)
+        return real(uid)
+
+    monkeypatch.setattr(triage_digest.triage_transport, "_get_mail", moved)
+    node.run()
+    assert f"DIGEST-RECHECK-FAIL key={_KEY} reason=mail-unreadable" in capsys.readouterr().err
+    assert node.edits == []
+
+
 def test_a_card_older_than_the_window_is_not_checked(node: _Node) -> None:
     node.seed(sent_at=datetime.now(UTC) - triage_digest.RECHECK_WINDOW - timedelta(hours=1))
     triage_store.record_digest_run(node.db, datetime.now(UTC).isoformat(), [])
@@ -203,6 +249,15 @@ def test_digest_handled_leaves_a_replied_card_as_it_is(
     assert _handled() == 0
     assert len(node.edits) == 1
     assert f"DIGEST-HANDLED key={_KEY} status=unchanged" in capsys.readouterr().out
+
+
+def test_digest_handled_is_refused_in_no_go_mode(node: _Node, monkeypatch: pytest.MonkeyPatch) -> None:
+    node.seed()
+    monkeypatch.setattr(triage_mode, "effective_mode", lambda: "no-go")
+    with pytest.raises(triage_gate.GateError) as refused:
+        _handled()
+    assert refused.value.exit_code == 3
+    assert node.edits == []
 
 
 def test_digest_handled_refuses_an_unknown_key(node: _Node) -> None:
