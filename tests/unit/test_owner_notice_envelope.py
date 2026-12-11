@@ -13,7 +13,9 @@ from automation import owner_notice
 from automation.interop import owner_message
 from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
 
+# The resolver's masked absence line precedes the facade's unchanged journal marker.
 _UNCONFIGURED: Final = (
+    "NOTICE-BOT-FAIL reason=credential-absent\n"
     "[owner-notice] NOTIFY-UNCONFIGURED: owner credential missing, notice not sent\n"
 )
 _IMPORT = __import__
