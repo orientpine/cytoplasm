@@ -31,6 +31,21 @@ def test_absent_override_preserves_explicit_and_environment_tokens(tmp_path, mon
     assert notice_bot.notice_channel() is None
 
 
+def test_absent_override_and_token_fail_loudly_instead_of_sending_empty(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    assert notice_bot.resolve_token() == ""
+    assert capsys.readouterr().err == "NOTICE-BOT-FAIL reason=credential-absent\n"
+    with pytest.raises(KeyError):
+        notice_bot.resolve_token(environ={"DISCORD_BOT_TOKEN": ""}, required=True)
+    with pytest.raises(KeyError):
+        notice_bot.resolve_token(environ={"DISCORD_BOT_TOKEN": "  "}, required=True)
+    assert "credential-absent" in capsys.readouterr().err
+    installed(tmp_path)
+    assert notice_bot.resolve_token(required=True) == VALUE
+    assert capsys.readouterr().err == ""
+
+
 @pytest.mark.parametrize("failure", ["none", "mode", "shape", "symlink"])
 def test_override_wins_only_when_valid(tmp_path, monkeypatch, capsys, failure):
     monkeypatch.setenv("HOME", str(tmp_path))

@@ -93,14 +93,23 @@ def resolve_token(
     fallback: str | None = None, *, home: Path | None = None,
     environ: Mapping[str, str] | None = None, required: bool = False,
 ) -> str:
-    """Override first; otherwise preserve the caller's old token or environment value."""
+    """Override first; otherwise preserve the caller's old token or environment value.
+
+    Neither present is a masked failure line, and ``required`` callers stop before any Discord call
+    instead of sending an empty credential that only comes back as 401.
+    """
     override = read_override(home)
     if override is not None:
         return override.token
     if fallback is not None:
         return fallback
     environment = os.environ if environ is None else environ
-    return environment[TOKEN_KEY] if required else environment.get(TOKEN_KEY, "")
+    token = environment.get(TOKEN_KEY, "")
+    if not token.strip():
+        print("NOTICE-BOT-FAIL reason=credential-absent", file=sys.stderr)
+        if required:
+            raise KeyError(TOKEN_KEY)
+    return token
 
 
 def file_token(path: Path, *, shell: bool = False) -> str:
@@ -189,7 +198,7 @@ def install(digest: str, channel: str, fault: str = "off", release: str = "off")
 def check(expected: str) -> int:
     from urllib.request import Request, urlopen
 
-    token = resolve_token()
+    token = resolve_token(os.environ.get(TOKEN_KEY, ""))
     if not token:
         home = Path.home()
         paths = (home / ".hermes/.env", home / ".env.secrets")
