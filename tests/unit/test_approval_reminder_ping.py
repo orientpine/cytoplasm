@@ -166,6 +166,30 @@ def test_a_first_ping_lost_in_the_thread_still_brings_the_owner_channel_line_nex
     assert [channel for channel, _ in posts] == [THREAD, OWNER_CHANNEL]
 
 
+def test_a_ping_whose_sent_marker_failed_never_names_the_card_in_the_owner_channel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # Given: the thread accepts the first ping but its sent marker cannot be written.
+    posts: list[tuple[str, str]] = []
+    errors: list[Exception] = []
+    now = [POSTED + timedelta(hours=1)]
+    context = _context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL)
+
+    def no_marker(*_args: object) -> None:
+        raise OSError("journal full")
+
+    monkeypatch.setattr(ReminderJournal, "mark_sent", no_marker)
+    request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
+    # When: a watcher that isolates errors dispatches it.
+    dispatch_owner_approval_reminders(
+        [ReminderCall(request, Pending(), FileKeyLease(tmp_path / "leases"), context)],
+        on_error=lambda _request, error: errors.append(error),
+    )
+    # Then: the failure is reported and the unrecorded ping leaves no owner-channel line.
+    assert [str(error) for error in errors] == ["journal full"]
+    assert [channel for channel, _ in posts] == [THREAD]
+
+
 def test_a_card_without_a_link_leaves_no_line_in_the_owner_channel(tmp_path: Path) -> None:
     # Given: a card whose server coordinates are unknown, so its reminder carries no link.
     posts: list[tuple[str, str]] = []

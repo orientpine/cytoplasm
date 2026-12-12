@@ -557,11 +557,11 @@ def dispatch_owner_approval_reminders(
                     on_error(call.request, error)
                 continue
             for call, verdict, now, _, index in group:
-                if index in notices:
-                    owner_channel, line = notices[index]
-                    owner_lines.setdefault(owner_channel, []).append((call, line))
                 try:
                     _mark_sent(call.request, verdict, call.context.journal, call.context.config, now)
+                    if index in notices:  # only a recorded ping names the card in the owner channel
+                        owner_channel, line = notices[index]
+                        owner_lines.setdefault(owner_channel, []).append((call, line))
                     if on_sent is not None:
                         on_sent(call.request)
                 except Exception as error:
