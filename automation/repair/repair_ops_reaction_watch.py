@@ -126,6 +126,8 @@ class RepairApprovalWatcher:
     approval_log: Path
     now: Callable[[], datetime]
     reminder_config: ApprovalReminderConfig | None = None
+    #: The owner notice channel; the entry point resolves it once.
+    owner_channel_id: str | None = None
 
     def run_once(self) -> None:
         """Process every active request without accepting unbound or ambiguous reactions."""
@@ -173,7 +175,7 @@ class RepairApprovalWatcher:
                 guild_id_for=resolve_guild,
                 space_for=lambda _channel: stored_reminder_space(pending.surface),
                 owner_id=self.owner_id,
-                owner_channel_id=owner_notice_channel() or None,
+                owner_channel_id=self.owner_channel_id,
             )
             if reminders is None:
                 dispatch_owner_approval_reminder(request, decision, lease, context)
@@ -289,6 +291,7 @@ def main() -> int:
         approval_log,
         lambda: datetime.now(UTC),
         load_approval_reminder_config(),
+        owner_notice_channel() or None,
     ).run_once()
     return 0
 

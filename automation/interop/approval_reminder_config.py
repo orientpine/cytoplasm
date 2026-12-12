@@ -120,7 +120,7 @@ def _ping_values(value: object) -> tuple[object, ...]:
         text = value.strip()
         if text.startswith("[") and text.endswith("]"):
             text = text[1:-1]
-        return tuple(part.strip() for part in text.split(","))
+        return tuple(part.strip().strip("'\"") for part in text.split(","))
     if isinstance(value, (list, tuple)):
         return tuple(cast("list[object] | tuple[object, ...]", value))
     raise ApprovalReminderConfigError(

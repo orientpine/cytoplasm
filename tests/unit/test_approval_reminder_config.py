@@ -111,8 +111,9 @@ def test_ping_times_must_be_whole_minutes() -> None:
 
 def test_path_loader_reads_a_flow_list_of_ping_times(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
-    path.write_text("approval_reminders:\n  ping_at: [2h, 12h]\n", encoding="utf-8")
-    assert load_approval_reminder_config(path=path).ping_at == (timedelta(hours=2), timedelta(hours=12))
+    for listed in ("[2h, 12h]", '["2h", "12h"]', "['2h', '12h']"):
+        path.write_text(f"approval_reminders:\n  ping_at: {listed}\n", encoding="utf-8")
+        assert load_approval_reminder_config(path=path).ping_at == (timedelta(hours=2), timedelta(hours=12))
 
 
 def test_loader_rejects_ambiguous_sources(tmp_path: Path) -> None:

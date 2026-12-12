@@ -138,7 +138,7 @@ def _config_for(kind: ApprovalKind, config: ApprovalReminderConfig) -> ApprovalR
             continue
         if entry.ttl_seconds is None:
             return config
-        interval = timedelta(seconds=entry.ttl_seconds)
+        interval = timedelta(minutes=-(-entry.ttl_seconds // 60))  # pings are whole minutes
         # The kind's TTL is its first ping; the default schedule's later times follow it.
         later = tuple(offset for offset in config.ping_at if offset > interval)
         return ApprovalReminderConfig(enabled=config.enabled, ping_at=(interval, *later))

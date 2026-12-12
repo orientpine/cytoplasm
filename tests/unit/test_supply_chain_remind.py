@@ -293,3 +293,9 @@ def test_a_kind_with_a_ttl_pings_at_its_ttl_then_at_the_later_default_times() ->
     cadence = _config_for(ApprovalKind("mail-reply"), config)
     # Then: the TTL is the first ping and the default schedule follows, never hourly.
     assert cadence.ping_at == (timedelta(minutes=15), *config.ping_at)
+
+
+def test_a_kind_whose_ttl_is_a_day_pings_once_at_its_ttl() -> None:
+    # Given: a policy kind with a 24-hour TTL, no earlier than any default ping time.
+    # When/Then: its single ping is at the TTL; no hourly repeats follow.
+    assert _config_for(ApprovalKind("todo"), ApprovalReminderConfig()).ping_at == (timedelta(hours=24),)

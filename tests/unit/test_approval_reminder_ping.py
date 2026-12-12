@@ -143,6 +143,57 @@ def test_an_owner_channel_failure_never_unrecords_the_ping_already_sent(tmp_path
     assert posts == [(THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간 · {LINK}")]
 
 
+def test_a_first_ping_lost_in_the_thread_still_brings_the_owner_channel_line_next_time(tmp_path: Path) -> None:
+    # Given: the card's thread refuses the 1h ping (its claim stays, at most once).
+    posts: list[tuple[str, str]] = []
+    refuse = [True]
+
+    def deliver(channel: str, body: str) -> None:
+        if channel == THREAD and refuse[0]:
+            raise OSError("thread refused")
+        posts.append((channel, body))
+
+    now = [POSTED + timedelta(hours=1)]
+    context = replace(_context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL),
+                      deliver=deliver)
+    request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
+    with pytest.raises(OSError, match="thread refused"):
+        dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    # When: the 6h ping goes through.
+    refuse[0], now[0] = False, POSTED + timedelta(hours=6)
+    dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    # Then: it is the first ping the owner actually got, so the owner channel line comes too.
+    assert [channel for channel, _ in posts] == [THREAD, OWNER_CHANNEL]
+
+
+def test_a_card_without_a_link_leaves_no_line_in_the_owner_channel(tmp_path: Path) -> None:
+    # Given: a card whose server coordinates are unknown, so its reminder carries no link.
+    posts: list[tuple[str, str]] = []
+    now = [POSTED + timedelta(hours=1)]
+    context = replace(_context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL),
+                      guild_id=None)
+    # When: its first ping is due.
+    _tick(tmp_path, context)
+    # Then: the thread is still called, but the owner channel gets no pointer-less line.
+    assert posts == [(THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간")]
+
+
+@pytest.mark.parametrize("watcher", ["calendar", "todo"])
+def test_calendar_and_todo_watchers_call_the_owner(
+    watcher: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # Given: the real calendar or todo watcher over a pending fake card (owner id 555).
+    from tests.unit.approval_reminder_callers import ROOT, Case, Setup
+
+    monkeypatch.setenv("AUTOPHAGY_REPO_ROOT", str(ROOT))
+    prepared = getattr(Setup(tmp_path, monkeypatch, Case(guild_id="111")), watcher)()
+    # When: its tick finds the reminder due.
+    prepared.tick()
+    # Then: the one reminder message mentions the owner.
+    [(_, body)] = prepared.delivery.posts
+    assert body.startswith("<@555> ⏰ 승인 대기 ")
+
+
 @pytest.mark.parametrize("runtime_takes_owner", [True, False])
 def test_the_mail_watcher_calls_the_owner_and_names_the_owner_channel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runtime_takes_owner: bool,
@@ -165,7 +216,6 @@ def test_the_mail_watcher_calls_the_owner_and_names_the_owner_channel(
     interop = tmp_path / "interop-config.json"
     interop.write_text(f'{{"owner_id": "{OWNER}"}}', encoding="utf-8")
     monkeypatch.setenv("INTEROP_CONFIG", str(interop))
-    monkeypatch.setenv("OWNER_NOTICE_CHANNEL_ID", OWNER_CHANNEL)
     draft = triage_gate.create_draft(
         uid="compose:fake", sender="sender@example.test", mail_subject="subject",
         to="recipient@example.test", subject="subject", body="body", category="compose",
@@ -186,7 +236,11 @@ def test_the_mail_watcher_calls_the_owner_and_names_the_owner_channel(
         else {"id": THREAD, "type": 1, "recipients": [{"id": OWNER}]}))
     monkeypatch.setattr(triage_confirm, "_reaction_users", lambda *args: [])
     # When: the real mail reminder entry point handles the card.
-    triage_cli._remind_pending(draft, ApprovalReminderConfig())
+    channel = triage_cli._OWNER_CHANNEL.set(OWNER_CHANNEL)
+    try:
+        triage_cli._remind_pending(draft, ApprovalReminderConfig())
+    finally:
+        triage_cli._OWNER_CHANNEL.reset(channel)
     # Then: the card's thread calls the owner, and the owner channel gets the link line;
     # an older runtime still gets its plain reminder instead of a failing tick.
     if runtime_takes_owner:

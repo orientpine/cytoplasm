@@ -131,7 +131,8 @@ def first_ping(request: ApprovalRequest, slot: int, journal: ReminderJournal,
     """
     posted_at = _parse_posted_at(request.created_at)
     scheduled = {_slot(offset): _timestamp(posted_at + offset) for offset in config.ping_at}
-    return not any(item.slot != slot and scheduled.get(item.slot) == item.due_at
+    return not any(item.state == "sent" and item.slot != slot
+                   and scheduled.get(item.slot) == item.due_at
                    for item in journal.history(request.key, request.message_id))
 
 
@@ -442,7 +443,8 @@ class _PointerSender:
             return None
         return channel_id, body
 
-    def pointer(self, request: ApprovalRequest) -> tuple[str, str]:
+    def pointer(self, request: ApprovalRequest) -> tuple[str, str, bool]:
+        """The card's channel, its one reminder line, and whether that line links the card."""
         source_channel_id = (
             self.context.source_channel_id_for(request)
             if self.context.source_channel_id_for is not None
@@ -472,7 +474,7 @@ class _PointerSender:
         body = compose_reminder(
             ApprovalReminder(self.context.request_type, elapsed, link.url)
         )
-        return target.channel_id, body
+        return target.channel_id, body, link.url is not None
 
 
 def dispatch_owner_approval_reminder(
@@ -529,8 +531,9 @@ def dispatch_owner_approval_reminders(
                 if verdict.outcome is ReminderOutcome.SENT:
                     assert verdict.slot is not None and verdict.due_at is not None
                     sender = _PointerSender(context)
-                    channel, body = sender.pointer(request)
-                    notice = sender.owner_notice(request, verdict.slot, channel, body)
+                    channel, body, linked = sender.pointer(request)
+                    # A line without the card link would tell the owner channel nothing.
+                    notice = sender.owner_notice(request, verdict.slot, channel, body) if linked else None
                     if notice is not None:
                         notices[len(verdicts)] = notice
                     groups.setdefault(channel, []).append((call, verdict, now, body, len(verdicts)))
