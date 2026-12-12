@@ -299,3 +299,21 @@ def test_a_kind_whose_ttl_is_a_day_pings_once_at_its_ttl() -> None:
     # Given: a policy kind with a 24-hour TTL, no earlier than any default ping time.
     # When/Then: its single ping is at the TTL; no hourly repeats follow.
     assert _config_for(ApprovalKind("todo"), ApprovalReminderConfig()).ping_at == (timedelta(hours=24),)
+
+
+def test_the_first_ping_also_names_the_card_in_the_owner_channel(tmp_path: Path) -> None:
+    # Given: an hour-old unanswered approval, the owner id and the owner notice channel.
+    request = _request(tmp_path)
+    delivered: list[tuple[str, str]] = []
+    # When: the supply-chain tick reminds it.
+    remind_unanswered(
+        (TickResult(request, "retain", "unanswered"),), tmp_path,
+        decision_of=lambda _message_id: "absent", channel_of=_channel_of,
+        deliver=lambda channel_id, body: delivered.append((channel_id, body)),
+        guild_of=lambda _channel_id: _GUILD_ID, lease=FileKeyLease(tmp_path / "approval-leases"),
+        config=_CONFIG, clock=lambda: _POSTED + timedelta(hours=1), on_error=lambda _key, _reason: None,
+        owner_id="1528936606000000001", owner_channel_id="1528936606000000002",
+    )
+    # Then: the approvals channel is called once and the owner channel gets the same link line.
+    assert [channel for channel, _ in delivered] == [_CHANNEL_ID, "1528936606000000002"]
+    assert delivered[0][1] == "<@1528936606000000001> " + delivered[1][1]

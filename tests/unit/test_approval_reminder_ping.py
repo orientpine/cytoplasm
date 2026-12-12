@@ -120,7 +120,9 @@ def test_a_card_that_waited_past_sixty_one_hours_hourly_still_gets_the_owner_cha
     assert [channel for channel, _ in posts] == [THREAD, OWNER_CHANNEL]
 
 
-def test_an_owner_channel_failure_never_unrecords_the_ping_already_sent(tmp_path: Path) -> None:
+def test_an_owner_channel_failure_never_unrecords_the_ping_already_sent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
     # Given: the owner channel refuses the post while the card's thread accepts it.
     posts: list[tuple[str, str]] = []
 
@@ -133,9 +135,9 @@ def test_an_owner_channel_failure_never_unrecords_the_ping_already_sent(tmp_path
     context = replace(_context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL),
                       deliver=deliver)
     request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
-    # When: a one-card caller reminds; the owner-channel failure is reported.
-    with pytest.raises(OSError, match="owner channel refused"):
-        dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    # When: a one-card caller reminds; the owner-channel failure is only logged.
+    dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    assert "REMINDER-OWNER-CHANNEL-FAIL cards=1 err=OSError" in capsys.readouterr().err
     # Then: the delivered ping is recorded as sent, so the next tick never repeats it.
     history = context.journal.history("mail:compose:fake", CARD)
     assert [(item.slot, item.state) for item in history] == [(60, "sent")]
@@ -238,6 +240,40 @@ def test_the_mail_watch_tick_hands_the_owner_channel_to_every_reminder(
     # and the tick leaves no per-tick value behind.
     assert seen == [OWNER_CHANNEL if runtime_takes_owner else None]
     assert triage_cli._OWNER_CHANNEL.get() is None
+
+
+@pytest.mark.parametrize(("earlier", "joins"), [
+    (f"<@{OWNER}> \u23f0 \uc2b9\uc778 \ub300\uae30 1\uc2dc\uac04 \u00b7 a", True),
+    ("\u23f0 \uc2b9\uc778 \ub300\uae30 5\uc2dc\uac04 \u00b7 a", False),
+])
+def test_a_digest_thread_ping_joins_only_a_message_that_already_called_the_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: str, joins: bool,
+) -> None:
+    # Given: a digest thread whose last reminder message, a minute old, did or did not call the owner.
+    import json
+    import time
+
+    from automation.interop import digest_thread
+
+    monkeypatch.setenv(digest_thread.STATE_ENV, str(tmp_path))
+    monkeypatch.setattr(digest_thread, "find", lambda _channel: object())
+    now = time.time()
+    (tmp_path / f"reminder-{THREAD}.json").write_text(
+        json.dumps({"message_id": "900", "at": now - 60, "body": earlier}), encoding="utf-8")
+    posted: list[str] = []
+    edited: list[str] = []
+    ping = f"<@{OWNER}> \u23f0 \uc2b9\uc778 \ub300\uae30 1\uc2dc\uac04 \u00b7 b"
+    # When: another card's ping arrives for the same thread.
+    digest_thread.post_reminder(
+        THREAD, ping, post=lambda _channel, body: posted.append(body) or "901",
+        edit=lambda _channel, _message, body: edited.append(body), now=now,
+    )
+    # Then: an edit (which never notifies) only joins a message that already rang the phone,
+    # and the joined line does not repeat the mention; otherwise the ping is a new message.
+    if joins:
+        assert (posted, edited) == ([], [f"{earlier}\n\u23f0 \uc2b9\uc778 \ub300\uae30 1\uc2dc\uac04 \u00b7 b"])
+    else:
+        assert (posted, edited) == ([ping], [])
 
 
 @pytest.mark.parametrize("watcher", ["calendar", "todo"])

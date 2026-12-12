@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -40,6 +41,8 @@ MARK_NONE: Final = ""
 #: Reminders reaching one digest thread within this window share one message (Q187):
 #: mail and calendar remind from different crons, so the second one edits the first.
 REMINDER_WINDOW_SECONDS: Final = 120
+#: A reminder that calls the owner starts with this mention (``approval_reminder.calling_owner``).
+_MENTION: Final = re.compile(r"^<@\d+> ")
 _MESSAGE_LIMIT: Final = 2000
 
 
@@ -164,7 +167,9 @@ def post_reminder(
     """Deliver a reminder; inside a digest thread, join one still-fresh reminder message.
 
     Outside a digest thread this is ``post`` unchanged. A failed edit posts a new
-    message instead, so a reminder line is never dropped.
+    message instead, so a reminder line is never dropped. An edit never notifies, so a
+    reminder that calls the owner joins only a message that already called them, and
+    joins without repeating the mention.
     """
     if find(channel_id) is None:
         post(channel_id, body)
@@ -178,8 +183,9 @@ def post_reminder(
             last = None
         if (isinstance(last, dict) and isinstance(last.get("message_id"), str) and last["message_id"]
                 and isinstance(last.get("at"), (int, float)) and isinstance(last.get("body"), str)
-                and 0 <= moment - last["at"] <= REMINDER_WINDOW_SECONDS):
-            combined = f"{last['body']}\n{body}"
+                and 0 <= moment - last["at"] <= REMINDER_WINDOW_SECONDS
+                and (_MENTION.match(body) is None or _MENTION.match(last["body"]) is not None)):
+            combined = f"{last['body']}\n{_MENTION.sub('', body)}"
             if len(combined) <= _MESSAGE_LIMIT:
                 try:
                     edit(channel_id, last["message_id"], combined)

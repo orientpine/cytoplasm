@@ -5,6 +5,7 @@ observe lifecycle state and use minimum-information links to the original messag
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -441,7 +442,10 @@ class _PointerSender:
         if (channel_id is None or not _snowflake(channel_id) or channel_id == source_channel_id
                 or not first_ping(request, slot, self.context.journal, self.context.config)):
             return None
-        return channel_id, body
+        target = DeliveryTarget(channel_id, DeliveryRoute.OWNER)
+        if not authorize_delivery(DeliveryScope(source_channel_id, channel_id), target):
+            raise ReminderBoundaryError("owner notice channel is not a channel id")
+        return target.channel_id, body
 
     def pointer(self, request: ApprovalRequest) -> tuple[str, str, bool]:
         """The card's channel, its one reminder line, and whether that line links the card."""
@@ -569,14 +573,12 @@ def dispatch_owner_approval_reminders(
                         raise
                     verdicts[index] = None
                     on_error(call.request, error)
-        # The owner-channel line follows a delivered ping; the ping itself is already
-        # recorded, so a failure here is reported but never re-sends the thread line.
+        # The owner-channel line is best effort after a recorded ping: its failure (say the
+        # watcher's bot cannot post there) is logged and never fails the tick or its decisions.
         for channel, lines in owner_lines.items():
             try:
                 lines[0][0].context.deliver(channel, "\n".join(line for _, line in lines))
-            except Exception as error:
-                if on_error is None:
-                    raise
-                for call, _ in lines:
-                    on_error(call.request, error)
+            except Exception as error:  # noqa: BLE001 - logged; the cards' pings already went out
+                print(f"REMINDER-OWNER-CHANNEL-FAIL cards={len(lines)} err={type(error).__name__}",
+                      file=sys.stderr)
     return tuple(verdict for verdict in verdicts if verdict is not None)
