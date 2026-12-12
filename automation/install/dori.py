@@ -1,4 +1,4 @@
-"""도리 프로필 설치 — 고정된 도리 포크와 기본 도리 구성(리드·비서, 선택 역할)을 깐다.
+"""도리 프로필 설치 — 고정된 도리 포크와 기본 도리 구성(비서 일까지 맡는 리드 하나, 선택 역할)을 깐다.
 
 Hermes 경로(`python3 -m automation.install`)와 따로 선다: root·업데이트 신뢰키가 필요 없고 노드의
 서비스 계정을 만들지 않는다. `dori/pin.toml` 의 커밋으로 포크를 받아 SHA 를 확인하고, 포크 스킬을
@@ -32,6 +32,9 @@ from automation.install import dori_herdr
 
 ROLES_RELPATH: Final = Path("dori") / "roles"
 TEMPLATE_NAME: Final = "AGENTS.md.tmpl"
+# the secretary's rules: rendered into yoodori's file when it is chosen, otherwise into the lead's
+SECRETARY_RULES_NAME: Final = "secretary.md.tmpl"
+LEAD_DUTY_NAMES: Final = {True: "secretary-delegated.md.tmpl", False: "secretary-self.md.tmpl"}
 AVATAR_NAME: Final = "avatar.md"
 _PLACEHOLDER: Final = re.compile(r"\{\{[A-Z_]+\}\}")
 _VERSION: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -79,14 +82,20 @@ def load_roles(root: Path = REPO_ROOT) -> tuple[Role, ...]:
     )
 
 
-def select_roles(roles: Sequence[Role], chosen: Sequence[str]) -> tuple[Role, ...]:
+def select_roles(roles: Sequence[Role], chosen: Sequence[str], workroot: Path | None = None) -> tuple[Role, ...]:
+    """Defaults, the named roles, and every role already installed under workroot (its AGENTS.md exists).
+
+    An earlier install keeps its roles on a re-run or update without naming them again: a node installed with the
+    secretary still renders the lead's delegating section and the other Doris still name the secretary.
+    """
     known = {role.key for role in roles}
     unknown = [key for key in chosen if key not in known]
     if unknown:
         raise DoriInstallError(
             f"DORI-UNKNOWN-ROLE: {', '.join(unknown)}; known: {', '.join(r.key for r in roles)}"
         )
-    return tuple(role for role in roles if role.default or role.key in chosen)
+    installed = {role.key for role in roles if workroot is not None and (workroot / role.dir / "AGENTS.md").is_file()}
+    return tuple(role for role in roles if role.default or role.key in chosen or role.key in installed)
 
 
 def render(template: str, values: Mapping[str, str]) -> str:
@@ -117,14 +126,23 @@ class Options:
     dry_run: bool
 
 
+def _secretary_values(roles: Sequence[Role], options: Options, root: Path) -> dict[str, str]:
+    lead = next(role for role in roles if role.key == "lead")
+    secretary = next((role for role in roles if role.key == "yoodori"), lead)
+    shared = {"OWNER_CALL": options.owner_call, "DORI_SRC": str(options.src), "SECRETARY_KO": secretary.ko}
+    # each piece fills one placeholder line, so its own closing newline is dropped
+    rules = render((root / ROLES_RELPATH / SECRETARY_RULES_NAME).read_text(encoding="utf-8"), shared).rstrip("\n")
+    duty = (root / ROLES_RELPATH / lead.key / LEAD_DUTY_NAMES[secretary is not lead]).read_text(encoding="utf-8")
+    lead_values = {"NAME": lead.name, "KO": lead.ko, "NICK": lead.nick, **shared, "SECRETARY_RULES": rules}
+    return {**shared, "SECRETARY_RULES": rules, "SECRETARY_DUTY": render(duty, lead_values).rstrip("\n")}
+
+
 def role_files(roles: Sequence[Role], options: Options, root: Path = REPO_ROOT) -> list[RoleFile]:
     files: list[RoleFile] = []
+    shared = _secretary_values(roles, options, root)
     for role in roles:
         base = root / ROLES_RELPATH / role.key
-        values = {
-            "NAME": role.name, "KO": role.ko, "NICK": role.nick,
-            "OWNER_CALL": options.owner_call, "DORI_SRC": str(options.src),
-        }
+        values = {"NAME": role.name, "KO": role.ko, "NICK": role.nick, **shared}
         rendered = {
             "AGENTS.md": render((base / TEMPLATE_NAME).read_text(encoding="utf-8"), values),
             AVATAR_NAME: (base / AVATAR_NAME).read_text(encoding="utf-8"),
@@ -251,7 +269,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
     )
     _ = parser.add_argument("--dry-run", action="store_true", help="계획과 렌더 결과만 보인다(쓰기·네트워크 없음)")
     _ = parser.add_argument("--role", action="append", default=[], metavar="KEY",
-                            help="선택 역할을 더한다(okdori, moodori, gongdori). lead·yoodori 는 기본")
+                            help="선택 역할을 더한다(yoodori, okdori, moodori, gongdori). lead 는 기본이고, yoodori 를 고르지 않으면 비서 일도 lead 가 한다")
     _ = parser.add_argument("--owner-call", default="소유자", help="도리가 소유자를 부르는 말(예: 형)")
     _ = parser.add_argument("--backend", choices=sorted(_CONFIG_EXAMPLES), default="herdr",
                             help="herdr(기본: herdr·서버·dori serve 까지 깔고 리드를 herdr pane 에) 또는 aoe(aoe/tmux, 예시 설정만)")
@@ -266,7 +284,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         tools = dori_herdr.load_tools(REPO_ROOT)
         options = Options(args.src, args.skills, args.workroot, home,
                           _validate_owner_call(args.owner_call), args.backend, tuple(args.role), args.dry_run)
-        roles = select_roles(load_roles(), options.roles)
+        roles = select_roles(load_roles(), options.roles, options.workroot)
         files = role_files(roles, options)
     except (PinError, DoriInstallError) as error:
         print(error)

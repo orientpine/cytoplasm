@@ -38,7 +38,7 @@ def test_default_entrypoints_plan_only_dori_without_writing(
     }
     assert kinds == {
         "dori-fork", "dori-skill-link", "dori-cli", "dori-config", "dori-env",
-        "dori-role-lead", "dori-role-yoodori",
+        "dori-role-lead",
         "dori-herdr-bin", "dori-herdr-server", "dori-serve-unit", "dori-herdr-lead",
     }
     assert list(home.iterdir()) == []

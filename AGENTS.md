@@ -5,7 +5,7 @@
 
 ## OVERVIEW
 
-- P6 기본 설치(`automation.install`·마법사·quickstart)는 도리: 고정 포크와 리드+YooDori 역할을 설치한다. Hermes 인프라는 레거시 `--profile core|rag|report-hub|full`에만.
+- P6 기본 설치(`automation.install`·마법사·quickstart)는 도리: 고정 포크와 리드(짱돌) 하나를 설치하고, 리드가 비서 일(메일·일정·할 일·문서)도 문지기 명령으로 한다. 유돌·옥돌·무돌·공돌은 `--role` 선택. Hermes 인프라는 레거시 `--profile core|rag|report-hub|full`에만.
 - 기존 노드는 서명 릴리스로 업데이트하고 기본적으로 멈춘 잡·peer·유닛을 보존한다.
 - P5 제거는 `peer-retired` 스위치가 같은 HEAD 릴리스 승인에 묶인 경우에만 백업 뒤 실행. 계정·/etc 삭제는 별도 소유자 블록.
 - 모델 호출은 계정 `~/.hermes/config.yaml`의 주 모델(`model:`)을 먼저 쓰고, 답하지 못할 때(쿼터·인증·전송)만 같은 파일의 `fallback_providers`로 넘어간다. 모델은 그 파일 한 곳이 정하고 코드는 적지 않는다. 체인 전체 실패 시 fail-closed 전파.
