@@ -6,6 +6,7 @@ All cards and channels here are fakes; nothing reaches Discord.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -100,6 +101,46 @@ def test_a_card_already_reminded_hourly_still_gets_its_first_ping_after_the_upgr
         (THREAD, f"<@{OWNER}> ⏰ 승인 대기 25시간 · {LINK}"),
         (OWNER_CHANNEL, f"⏰ 승인 대기 25시간 · {LINK}"),
     ]
+
+
+def test_a_card_that_waited_past_sixty_one_hours_hourly_still_gets_the_owner_channel_line(tmp_path: Path) -> None:
+    # Given: an hourly journal so long (slots 0..65) that it holds a slot numbered like the
+    # 1h ping (60), but due 61 hours after the post instead of one.
+    journal = ReminderJournal(tmp_path / "journal")
+    for slot in range(66):
+        due = (POSTED + timedelta(hours=slot + 1)).isoformat().replace("+00:00", "Z")
+        journal.claim("mail:compose:fake", CARD, slot, due, None, due)
+        journal.mark_sent("mail:compose:fake", CARD, slot, due, None)
+    posts: list[tuple[str, str]] = []
+    now = [POSTED + timedelta(hours=67)]
+    context = _context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL)
+    # When: the upgraded watcher ticks.
+    _tick(tmp_path, context)
+    # Then: the 24h ping goes out and is still recognized as the card's first ping.
+    assert [channel for channel, _ in posts] == [THREAD, OWNER_CHANNEL]
+
+
+def test_an_owner_channel_failure_never_unrecords_the_ping_already_sent(tmp_path: Path) -> None:
+    # Given: the owner channel refuses the post while the card's thread accepts it.
+    posts: list[tuple[str, str]] = []
+
+    def deliver(channel: str, body: str) -> None:
+        if channel == OWNER_CHANNEL:
+            raise OSError("owner channel refused")
+        posts.append((channel, body))
+
+    now = [POSTED + timedelta(hours=1)]
+    context = replace(_context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL),
+                      deliver=deliver)
+    request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
+    # When: a one-card caller reminds; the owner-channel failure is reported.
+    with pytest.raises(OSError, match="owner channel refused"):
+        dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    # Then: the delivered ping is recorded as sent, so the next tick never repeats it.
+    history = context.journal.history("mail:compose:fake", CARD)
+    assert [(item.slot, item.state) for item in history] == [(60, "sent")]
+    dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    assert posts == [(THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간 · {LINK}")]
 
 
 @pytest.mark.parametrize("runtime_takes_owner", [True, False])

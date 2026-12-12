@@ -50,6 +50,8 @@ class ApprovalReminderConfig:
             raise ApprovalReminderConfigError(f"{SECTION}.ping_at must name at least one time")
         if any(value <= timedelta(0) for value in self.ping_at):
             raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be greater than zero")
+        if any(value % timedelta(minutes=1) for value in self.ping_at):
+            raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be whole minutes")
         if any(later <= earlier for earlier, later in zip(self.ping_at, self.ping_at[1:])):
             raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be strictly increasing")
 
@@ -110,9 +112,15 @@ def parse_approval_reminder_config(config: object) -> ApprovalReminderConfig:
 
 
 def _ping_values(value: object) -> tuple[object, ...]:
-    """``ping_at`` is a YAML list or one comma-separated string such as ``1h, 6h, 24h``."""
+    """``ping_at`` is a YAML list or one comma-separated string such as ``1h, 6h, 24h``.
+
+    The flat path loader hands a flow list ``[1h, 6h, 24h]`` over as that same string.
+    """
     if isinstance(value, str):
-        return tuple(part.strip() for part in value.split(","))
+        text = value.strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        return tuple(part.strip() for part in text.split(","))
     if isinstance(value, (list, tuple)):
         return tuple(cast("list[object] | tuple[object, ...]", value))
     raise ApprovalReminderConfigError(

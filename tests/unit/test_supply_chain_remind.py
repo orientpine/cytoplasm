@@ -9,9 +9,9 @@ from pathlib import Path
 from automation.interop.approval_lease import FileKeyLease
 from automation.interop.approval_reminder import ReminderOutcome
 from automation.interop.approval_reminder_config import ApprovalReminderConfig
-from automation.interop.approval_surface import ApprovalSurfaceError
+from automation.interop.approval_surface import ApprovalKind, ApprovalSurfaceError
 from automation.supply_chain_plan import PendingRequest
-from automation.supply_chain_remind import remind_unanswered
+from automation.supply_chain_remind import _config_for, remind_unanswered
 from automation.supply_chain_watch import TickResult
 
 _DISCORD_EPOCH_MS = 1_420_070_400_000
@@ -284,3 +284,12 @@ def test_disabled_reminders_never_validate_the_stored_channel(tmp_path: Path) ->
 
     assert verdicts[0].outcome is ReminderOutcome.DISABLED
     assert lookups == []
+
+
+def test_a_kind_with_a_ttl_pings_at_its_ttl_then_at_the_later_default_times() -> None:
+    # Given: a policy kind whose TTL (15 minutes) comes before the default ping times.
+    config = ApprovalReminderConfig()
+    # When: its cadence is derived.
+    cadence = _config_for(ApprovalKind("mail-reply"), config)
+    # Then: the TTL is the first ping and the default schedule follows, never hourly.
+    assert cadence.ping_at == (timedelta(minutes=15), *config.ping_at)

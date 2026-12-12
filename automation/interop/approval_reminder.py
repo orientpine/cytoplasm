@@ -101,8 +101,10 @@ def due_slot(posted_at: datetime, now: datetime, config: ReminderConfig) -> int 
     """Return the latest due ping, anchored to ``posted_at`` (catch-up coalesces).
 
     A slot is the ping's offset in minutes (60, 360, 1440 by default), not its index:
-    journals of the retired hourly schedule hold slots 0, 1, 2 ... and so never claim
-    a ping of this schedule for a card younger than 61 hours.
+    journals of the retired hourly schedule hold slots 0, 1, 2 ... An hourly slot only
+    shares a ping's number once the card waited past that ping by days (slot 60 after
+    61 hours), when that ping is no longer the latest due one; ``first_ping`` tells the
+    two apart by due time.
     """
     elapsed = now.astimezone(UTC) - posted_at.astimezone(UTC)
     due = [offset for offset in config.ping_at if offset <= elapsed]
@@ -122,9 +124,14 @@ def _next_due(posted_at: datetime, slot: int, config: ReminderConfig) -> str | N
 
 def first_ping(request: ApprovalRequest, slot: int, journal: ReminderJournal,
                config: ReminderConfig) -> bool:
-    """Whether ``slot`` is the first ping of this schedule claimed for the card."""
-    scheduled = {_slot(offset) for offset in config.ping_at}
-    return not any(item.slot in scheduled and item.slot != slot
+    """Whether ``slot`` is the first ping of this schedule claimed for the card.
+
+    A retired hourly slot can carry the same number as a ping (slot 60 of a card that
+    waited 61 hours), so a ping is recognized by its due time as well.
+    """
+    posted_at = _parse_posted_at(request.created_at)
+    scheduled = {_slot(offset): _timestamp(posted_at + offset) for offset in config.ping_at}
+    return not any(item.slot != slot and scheduled.get(item.slot) == item.due_at
                    for item in journal.history(request.key, request.message_id))
 
 
@@ -422,14 +429,6 @@ class _LifecycleObserver:
 class _PointerSender:
     context: ReminderContext
 
-    def send(self, request: ApprovalRequest, slot: int, due_at: datetime) -> None:
-        del due_at
-        channel_id, body = self.pointer(request)
-        notice = self.owner_notice(request, slot, channel_id, body)
-        self.context.deliver(channel_id, calling_owner(self.context.owner_id, body))
-        if notice is not None:
-            self.context.deliver(*notice)
-
     def owner_notice(
         self, request: ApprovalRequest, slot: int, source_channel_id: str, body: str,
     ) -> tuple[str, str] | None:
@@ -438,14 +437,10 @@ class _PointerSender:
         It carries no mention: the same ping already calls the owner in the card's thread.
         """
         channel_id = self.context.owner_channel_id
-        if (not _snowflake(channel_id) or channel_id == source_channel_id
+        if (channel_id is None or not _snowflake(channel_id) or channel_id == source_channel_id
                 or not first_ping(request, slot, self.context.journal, self.context.config)):
             return None
-        assert channel_id is not None
-        target = DeliveryTarget(channel_id, DeliveryRoute.OWNER)
-        if not authorize_delivery(DeliveryScope(source_channel_id, channel_id), target):
-            raise ReminderBoundaryError("reminder target is outside the approval surface")
-        return target.channel_id, body
+        return channel_id, body
 
     def pointer(self, request: ApprovalRequest) -> tuple[str, str]:
         source_channel_id = (
@@ -486,16 +481,12 @@ def dispatch_owner_approval_reminder(
     lease: ApprovalLease,
     context: ReminderContext,
 ) -> ReminderVerdict:
-    """Run reminder policy inside an existing approval watcher's tick."""
-    return dispatch_due_reminder(
-        request,
-        _LifecycleObserver(watcher),
-        _PointerSender(context),
-        lease,
-        context.journal,
-        context.config,
-        clock=context.clock,
-    )
+    """Run reminder policy inside an existing approval watcher's tick.
+
+    One card is a batch of one, so the owner-channel line always follows the recorded ping.
+    """
+    [verdict] = dispatch_owner_approval_reminders([ReminderCall(request, watcher, lease, context)])
+    return verdict
 
 
 @dataclass(frozen=True, slots=True)
@@ -551,8 +542,10 @@ def dispatch_owner_approval_reminders(
         owner_lines: dict[str, list[tuple[ReminderCall, str]]] = {}
         for channel, group in groups.items():
             try:
+                owner_id = next((item[0].context.owner_id for item in group
+                                 if _snowflake(item[0].context.owner_id)), None)
                 group[0][0].context.deliver(channel, calling_owner(
-                    group[0][0].context.owner_id, "\n".join(item[3] for item in group)))
+                    owner_id, "\n".join(item[3] for item in group)))
             except Exception as error:
                 if on_error is None:
                     raise

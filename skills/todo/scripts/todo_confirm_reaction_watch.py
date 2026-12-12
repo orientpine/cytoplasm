@@ -105,6 +105,15 @@ class TodoOwnerDecision:
                 )
 
 
+def _owner_ping(reminder: object, owner_id: str) -> dict[str, str | None]:
+    """Owner mention and notice channel, when the release runtime takes them (mounted skill)."""
+    if not getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        return {}
+    from automation.owner_notice import owner_notice_channel  # repo root is on sys.path
+
+    return {"owner_id": owner_id, "owner_channel_id": owner_notice_channel() or None}
+
+
 def run_once(
     *,
     store: TodoApprovalStore,
@@ -156,6 +165,7 @@ def run_once(
                     if isinstance(record.approval_guild_id, str) else None,
                     guild_id_for=reminder.channel_guild_resolver(transport.fetch_channel),
                     space_for=lambda _channel, surface=record.surface: reminder.stored_reminder_space(surface),
+                    **_owner_ping(reminder, owner_id),
                 )
                 reminders.append(reminder.ReminderCall(request, decision, lease, context))
             resolutions.append((request, decision))

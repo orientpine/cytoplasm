@@ -139,7 +139,9 @@ def _config_for(kind: ApprovalKind, config: ApprovalReminderConfig) -> ApprovalR
         if entry.ttl_seconds is None:
             return config
         interval = timedelta(seconds=entry.ttl_seconds)
-        return ApprovalReminderConfig(enabled=config.enabled, ping_at=(interval,))
+        # The kind's TTL is its first ping; the default schedule's later times follow it.
+        later = tuple(offset for offset in config.ping_at if offset > interval)
+        return ApprovalReminderConfig(enabled=config.enabled, ping_at=(interval, *later))
     return config
 
 
@@ -156,6 +158,8 @@ def remind_unanswered(
     clock: Clock,
     on_error: ReportError,
     on_sent: Callable[[str], None] | None = None,
+    owner_id: str | None = None,
+    owner_channel_id: str | None = None,
 ) -> tuple[ReminderVerdict, ...]:
     """Send due pointers only for records this tick proved are still unanswered."""
     reminders: list[ReminderCall] = []
@@ -187,6 +191,8 @@ def remind_unanswered(
                 clock=clock,
                 guild_id_for=guild_of,
                 source_channel_id_for=_StoredChannel(record, channel_of, channel_id),
+                owner_id=owner_id,
+                owner_channel_id=owner_channel_id,
             )
             reminders.append(ReminderCall(request, _DecisionWatcher(decision_of), lease, context))
         except (

@@ -28,6 +28,7 @@ from automation.interop.approval_reminder_config import (
     load_approval_reminder_config,
 )
 from automation.interop.approval_surface import ApprovalKind, reaction_instruction, required_surface
+from automation.owner_notice import owner_notice_channel
 from automation.repair.repair_ops_approval_gate import (
     lease_root,
     owner_reacted,
@@ -171,6 +172,8 @@ class RepairApprovalWatcher:
                 guild_id=guild_id,
                 guild_id_for=resolve_guild,
                 space_for=lambda _channel: stored_reminder_space(pending.surface),
+                owner_id=self.owner_id,
+                owner_channel_id=owner_notice_channel() or None,
             )
             if reminders is None:
                 dispatch_owner_approval_reminder(request, decision, lease, context)

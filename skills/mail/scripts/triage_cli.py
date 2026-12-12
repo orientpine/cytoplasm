@@ -417,10 +417,14 @@ def _remind_pending(draft: dict, config: object | None) -> None:
     lifecycle = triage_approval.lifecycle()
     reminder = triage_approval._repo_module("approval_reminder")
     lease_module = triage_approval._lease_module()
-    from automation.owner_notice import owner_notice_channel  # repo root is on sys.path above
+    owner = {}
+    if getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        from automation.owner_notice import owner_notice_channel  # repo root is on sys.path above
 
-    owner = ({"owner_id": triage_confirm.owner_id(), "owner_channel_id": owner_notice_channel() or None}
-             if getattr(reminder, "ACCEPTS_OWNER_PING", False) else {})
+        try:  # no owner id means a reminder without a mention, never a failed tick
+            owner = {"owner_id": triage_confirm.owner_id(), "owner_channel_id": owner_notice_channel() or None}
+        except triage_gate.GateError:
+            owner = {}
     guild_id = draft.get("approval_guild_id")
     guild_id_for = reminder.channel_guild_resolver(triage_confirm.fetch_channel)
     context = reminder.ReminderContext(

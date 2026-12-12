@@ -58,6 +58,7 @@ def test_individual_values_can_be_omitted() -> None:
         ("ping_at", "6h, 1h"),
         ("ping_at", ""),
         ("ping_at", 60),
+        ("ping_at", ["1h", "bad"]),
     ],
 )
 def test_invalid_or_non_positive_intervals_fail_at_load_with_key_name(
@@ -101,6 +102,17 @@ def test_path_loader_reuses_yaml_and_reports_startup_errors(tmp_path: Path) -> N
     )
     with pytest.raises(ApprovalReminderConfigError, match="initial_delay"):
         load_approval_reminder_config(path=path)
+
+
+def test_ping_times_must_be_whole_minutes() -> None:
+    with pytest.raises(ApprovalReminderConfigError, match="whole minutes"):
+        ApprovalReminderConfig(ping_at=(timedelta(seconds=90),))
+
+
+def test_path_loader_reads_a_flow_list_of_ping_times(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("approval_reminders:\n  ping_at: [2h, 12h]\n", encoding="utf-8")
+    assert load_approval_reminder_config(path=path).ping_at == (timedelta(hours=2), timedelta(hours=12))
 
 
 def test_loader_rejects_ambiguous_sources(tmp_path: Path) -> None:

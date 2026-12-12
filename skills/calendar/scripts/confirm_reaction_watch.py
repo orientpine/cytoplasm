@@ -450,6 +450,9 @@ def _process_entries(
                         guild_id_for=reminder.channel_guild_resolver(
                             lambda channel_id: discord.fetch_channel(channel_id)
                         ),
+                        # A mounted skill on an older release runtime keeps its plain reminder.
+                        **({"owner_id": owner_id, "owner_channel_id": owner_notice.owner_notice_channel() or None}
+                           if getattr(reminder, "ACCEPTS_OWNER_PING", False) else {}),
                     )
                     reminders.append(reminder.ReminderCall(request, decision, lease, context))
                 resolutions.append((entry, request, decision, lease))
