@@ -417,6 +417,10 @@ def _remind_pending(draft: dict, config: object | None) -> None:
     lifecycle = triage_approval.lifecycle()
     reminder = triage_approval._repo_module("approval_reminder")
     lease_module = triage_approval._lease_module()
+    from automation.owner_notice import owner_notice_channel  # repo root is on sys.path above
+
+    owner = ({"owner_id": triage_confirm.owner_id(), "owner_channel_id": owner_notice_channel() or None}
+             if getattr(reminder, "ACCEPTS_OWNER_PING", False) else {})
     guild_id = draft.get("approval_guild_id")
     guild_id_for = reminder.channel_guild_resolver(triage_confirm.fetch_channel)
     context = reminder.ReminderContext(
@@ -428,6 +432,7 @@ def _remind_pending(draft: dict, config: object | None) -> None:
         clock=lambda: datetime.now(UTC),
         guild_id=guild_id if isinstance(guild_id, str) and guild_id else None,
         space_for=lambda _channel: reminder.stored_reminder_space(draft.get("surface")),
+        **owner,
     )
     call = reminder.ReminderCall(
         triage_approval.request_of(draft),

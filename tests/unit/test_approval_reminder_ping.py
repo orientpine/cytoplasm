@@ -1,0 +1,172 @@
+"""An unanswered card calls the owner a few times instead of an unseen line every hour.
+
+Owner 2026-12-12 "알람이 안보였어": a mail card waited over a day while its thread got a
+`⏰ 승인 대기 N시간` line every hour that mentioned nobody, so no phone notification came.
+All cards and channels here are fakes; nothing reaches Discord.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from automation.interop.approval_lease import FileKeyLease, ReminderJournal
+from automation.interop.approval_reminder import (
+    ReminderCall, ReminderContext, dispatch_owner_approval_reminder,
+    dispatch_owner_approval_reminders,
+)
+from automation.interop.approval_reminder_config import ApprovalReminderConfig
+from automation.interop.approval_surface import ApprovalKind
+from automation.interop.approval_types import ApprovalRequest, Probe
+
+POSTED = datetime(2026, 12, 11, 4, 55, tzinfo=UTC)
+OWNER = "100000000000000001"
+THREAD = "100000000000000002"
+OWNER_CHANNEL = "100000000000000003"
+CARD = "100000000000000004"
+GUILD = "100000000000000005"
+LINK = f"[승인 카드](<https://discord.com/channels/{GUILD}/{THREAD}/{CARD}>)"
+
+
+class Pending:
+    def probe(self, request: ApprovalRequest) -> Probe:
+        return Probe.BOUND_PENDING
+
+
+def _context(tmp_path: Path, posts: list[tuple[str, str]], now: list[datetime], **owner: str):
+    return ReminderContext(
+        config=ApprovalReminderConfig(), journal=ReminderJournal(tmp_path / "journal"),
+        request_type=ApprovalKind.MAIL_COMPOSE, deliver=lambda channel, body: posts.append((channel, body)),
+        clock=lambda: now[0], guild_id=GUILD, **owner,
+    )
+
+
+def _tick(tmp_path: Path, context: ReminderContext) -> None:
+    request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
+    dispatch_owner_approval_reminders([ReminderCall(request, Pending(), FileKeyLease(tmp_path / "leases"), context)])
+
+
+def _hourly(tmp_path: Path, context: ReminderContext, now: list[datetime], hours: int) -> None:
+    for hour in range(1, hours + 1):
+        now[0] = POSTED + timedelta(hours=hour, minutes=2)
+        _tick(tmp_path, context)
+
+
+def test_a_day_long_wait_pings_three_times_not_every_hour(tmp_path: Path) -> None:
+    # Given: a fake mail card nobody answers, watched by a tick every hour for 30 hours.
+    posts: list[tuple[str, str]] = []
+    now = [POSTED]
+    # When: the watcher ticks hourly with the default schedule.
+    _hourly(tmp_path, _context(tmp_path, posts, now), now, 30)
+    # Then: the thread gets one message at 1h, 6h and 24h, and nothing in between or after.
+    assert [body for _, body in posts] == [
+        f"⏰ 승인 대기 1시간 · {LINK}", f"⏰ 승인 대기 6시간 · {LINK}", f"⏰ 승인 대기 24시간 · {LINK}",
+    ]
+
+
+def test_each_ping_mentions_the_owner_and_the_first_also_reaches_the_owner_channel(tmp_path: Path) -> None:
+    # Given: the watcher knows the owner and their notice channel.
+    posts: list[tuple[str, str]] = []
+    now = [POSTED]
+    context = _context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL)
+    # When: the card waits a whole day.
+    _hourly(tmp_path, context, now, 25)
+    # Then: every thread message calls the owner once; only the first ping adds one plain
+    # link line in the owner channel (no second mention, so the phone rings once per ping).
+    assert posts == [
+        (THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간 · {LINK}"),
+        (OWNER_CHANNEL, f"⏰ 승인 대기 1시간 · {LINK}"),
+        (THREAD, f"<@{OWNER}> ⏰ 승인 대기 6시간 · {LINK}"),
+        (THREAD, f"<@{OWNER}> ⏰ 승인 대기 24시간 · {LINK}"),
+    ]
+
+
+def test_a_card_already_reminded_hourly_still_gets_its_first_ping_after_the_upgrade(tmp_path: Path) -> None:
+    # Given: the stuck card of 2026-12-11, whose journal holds 24 hourly slots (0..23) sent
+    # by the retired schedule, none of which mentioned the owner.
+    journal = ReminderJournal(tmp_path / "journal")
+    for slot in range(24):
+        due = (POSTED + timedelta(hours=slot + 1)).isoformat()
+        journal.claim("mail:compose:fake", CARD, slot, due, None, due)
+        journal.mark_sent("mail:compose:fake", CARD, slot, due, None)
+    posts: list[tuple[str, str]] = []
+    now = [POSTED + timedelta(hours=25, minutes=7)]
+    context = _context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL)
+    # When: the upgraded watcher ticks once.
+    _tick(tmp_path, context)
+    # Then: the latest due ping (24h) goes out once, with the owner-channel line.
+    assert posts == [
+        (THREAD, f"<@{OWNER}> ⏰ 승인 대기 25시간 · {LINK}"),
+        (OWNER_CHANNEL, f"⏰ 승인 대기 25시간 · {LINK}"),
+    ]
+
+
+@pytest.mark.parametrize("runtime_takes_owner", [True, False])
+def test_the_mail_watcher_calls_the_owner_and_names_the_owner_channel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runtime_takes_owner: bool,
+) -> None:
+    # Given: a fake pending mail card an hour old, the owner id in the interop config and
+    # the owner notice channel configured; Discord is a recording fake. Without the
+    # runtime's ACCEPTS_OWNER_PING the mounted skill is newer than the release runtime.
+    from automation.interop import approval_reminder
+
+    if not runtime_takes_owner:
+        monkeypatch.delattr(approval_reminder, "ACCEPTS_OWNER_PING")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "skills" / "mail" / "scripts"))
+    import triage_cli
+    import triage_confirm
+    import triage_gate
+
+    monkeypatch.setenv("TRIAGE_GATE_DIR", str(tmp_path / "gate"))
+    monkeypatch.setenv("TRIAGE_MAIL_HOME", str(tmp_path / "mail"))
+    monkeypatch.setenv("TRIAGE_MAILON_PYTHON", "python3")
+    interop = tmp_path / "interop-config.json"
+    interop.write_text(f'{{"owner_id": "{OWNER}"}}', encoding="utf-8")
+    monkeypatch.setenv("INTEROP_CONFIG", str(interop))
+    monkeypatch.setenv("OWNER_NOTICE_CHANNEL_ID", OWNER_CHANNEL)
+    draft = triage_gate.create_draft(
+        uid="compose:fake", sender="sender@example.test", mail_subject="subject",
+        to="recipient@example.test", subject="subject", body="body", category="compose",
+        flags=(), kind="compose", channel_id=THREAD,
+    )
+    posted_at = (datetime.now(UTC) - timedelta(hours=1, minutes=1)).isoformat().replace("+00:00", "Z")
+    draft = triage_gate.set_message_id(draft, CARD, THREAD, approval_created_at=posted_at)
+    posts: list[tuple[str, str]] = []
+
+    def post_approval_request(content: str, channel_id: str) -> str:
+        posts.append((channel_id, content))
+        return "100000000000000077"
+
+    monkeypatch.setattr(triage_confirm, "fetch_channel", lambda _id: {"id": THREAD, "type": 11, "guild_id": GUILD})
+    monkeypatch.setattr(triage_confirm, "post_approval_request", post_approval_request)
+    monkeypatch.setattr(triage_confirm, "_api", lambda method, path, payload=None: (
+        {"content": draft["sha256"]} if path.endswith(f"/messages/{CARD}")
+        else {"id": THREAD, "type": 1, "recipients": [{"id": OWNER}]}))
+    monkeypatch.setattr(triage_confirm, "_reaction_users", lambda *args: [])
+    # When: the real mail reminder entry point handles the card.
+    triage_cli._remind_pending(draft, ApprovalReminderConfig())
+    # Then: the card's thread calls the owner, and the owner channel gets the link line;
+    # an older runtime still gets its plain reminder instead of a failing tick.
+    if runtime_takes_owner:
+        assert posts == [
+            (THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간 · {LINK}"),
+            (OWNER_CHANNEL, f"⏰ 승인 대기 1시간 · {LINK}"),
+        ]
+    else:
+        assert posts == [(THREAD, f"⏰ 승인 대기 1시간 · {LINK}")]
+
+
+def test_the_single_card_path_calls_the_owner_the_same_way(tmp_path: Path) -> None:
+    # Given: a caller that reminds one card at a time (repair, lifecycle facade).
+    posts: list[tuple[str, str]] = []
+    now = [POSTED + timedelta(hours=1)]
+    context = _context(tmp_path, posts, now, owner_id=OWNER, owner_channel_id=OWNER_CHANNEL)
+    request = ApprovalRequest("mail:compose:fake", "sha256:bound", CARD, THREAD, POSTED.isoformat())
+    # When: its tick finds the first ping due.
+    dispatch_owner_approval_reminder(request, Pending(), FileKeyLease(tmp_path / "leases"), context)
+    # Then: the same mention and owner-channel line go out.
+    assert posts == [
+        (THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간 · {LINK}"),
+        (OWNER_CHANNEL, f"⏰ 승인 대기 1시간 · {LINK}"),
+    ]

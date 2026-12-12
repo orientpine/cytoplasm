@@ -100,7 +100,7 @@ def test_repair_watcher_reminder_links_original_card_with_guild_id(
     # When: the real repair watcher processes the pending approval.
     RepairApprovalWatcher(
         store, api, _Commands(), OWNER_ID, tmp_path / "audit.jsonl", lambda: NOW,
-        ApprovalReminderConfig(initial_delay=timedelta(minutes=1), repeat_interval=timedelta(hours=1)),
+        ApprovalReminderConfig(ping_at=(timedelta(minutes=1),)),
     ).run_once()
 
     # The shared one-line reminder links the card even inside its own thread.

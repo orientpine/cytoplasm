@@ -139,11 +139,7 @@ def _config_for(kind: ApprovalKind, config: ApprovalReminderConfig) -> ApprovalR
         if entry.ttl_seconds is None:
             return config
         interval = timedelta(seconds=entry.ttl_seconds)
-        return ApprovalReminderConfig(
-            enabled=config.enabled,
-            initial_delay=interval,
-            repeat_interval=interval,
-        )
+        return ApprovalReminderConfig(enabled=config.enabled, ping_at=(interval,))
     return config
 
 
@@ -180,7 +176,7 @@ def remind_unanswered(
             # Invalid bindings must remain visible on subsequent ticks, not disappear
             # behind an uncertain-delivery claim.
             cadence = _config_for(kind, config)
-            due = clock() >= datetime.fromisoformat(request.created_at.replace("Z", "+00:00")) + cadence.initial_delay
+            due = clock() >= datetime.fromisoformat(request.created_at.replace("Z", "+00:00")) + cadence.ping_at[0]
             channel_id = (channel_of(record) if config.enabled and due
                           and decision_of(request.message_id) == "absent" else None)
             context = ReminderContext(

@@ -22,6 +22,11 @@ from .owner_message import (
 )
 
 
+#: Skill mounts and the release runtime switch separately: a mounted skill passes
+#: ``ReminderContext.owner_id``/``owner_channel_id`` only when its runtime says it takes them.
+ACCEPTS_OWNER_PING = True
+
+
 class ReminderStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
@@ -88,19 +93,39 @@ def _timestamp(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _slot(offset: timedelta) -> int:
+    return int(offset.total_seconds() // 60)
+
+
 def due_slot(posted_at: datetime, now: datetime, config: ReminderConfig) -> int | None:
-    """Return the latest due slot, anchored to ``posted_at`` (catch-up coalesces)."""
-    posted_at, now = posted_at.astimezone(UTC), now.astimezone(UTC)
-    first_due = posted_at + config.initial_delay
-    if now < first_due:
-        return None
-    return int((now - first_due) // config.repeat_interval)
+    """Return the latest due ping, anchored to ``posted_at`` (catch-up coalesces).
+
+    A slot is the ping's offset in minutes (60, 360, 1440 by default), not its index:
+    journals of the retired hourly schedule hold slots 0, 1, 2 ... and so never claim
+    a ping of this schedule for a card younger than 61 hours.
+    """
+    elapsed = now.astimezone(UTC) - posted_at.astimezone(UTC)
+    due = [offset for offset in config.ping_at if offset <= elapsed]
+    return _slot(due[-1]) if due else None
 
 
 def slot_due_at(posted_at: datetime, slot: int, config: ReminderConfig) -> datetime:
-    if slot < 0:
-        raise ValueError("slot must not be negative")
-    return posted_at.astimezone(UTC) + config.initial_delay + slot * config.repeat_interval
+    if slot not in {_slot(offset) for offset in config.ping_at}:
+        raise ValueError("slot is not a scheduled ping")
+    return posted_at.astimezone(UTC) + timedelta(minutes=slot)
+
+
+def _next_due(posted_at: datetime, slot: int, config: ReminderConfig) -> str | None:
+    later = [offset for offset in config.ping_at if _slot(offset) > slot]
+    return _timestamp(posted_at.astimezone(UTC) + later[0]) if later else None
+
+
+def first_ping(request: ApprovalRequest, slot: int, journal: ReminderJournal,
+               config: ReminderConfig) -> bool:
+    """Whether ``slot`` is the first ping of this schedule claimed for the card."""
+    scheduled = {_slot(offset) for offset in config.ping_at}
+    return not any(item.slot in scheduled and item.slot != slot
+                   for item in journal.history(request.key, request.message_id))
 
 
 def dispatch_due_reminder(
@@ -155,10 +180,9 @@ def _claim_due_reminder(
     if slot is None:
         return ReminderVerdict(ReminderOutcome.NOT_DUE)
     due_at = slot_due_at(posted_at, slot, config)
-    next_due = slot_due_at(posted_at, slot + 1, config)
     if not journal.claim(
         request.key, request.message_id, slot, _timestamp(due_at),
-        _timestamp(next_due), _timestamp(now),
+        _next_due(posted_at, slot, config), _timestamp(now),
     ):
         return ReminderVerdict(ReminderOutcome.ALREADY_CLAIMED, slot=slot, due_at=due_at)
     # Claims survive send failures: uncertain delivery must not duplicate a slot.
@@ -170,9 +194,9 @@ def _mark_sent(
     config: ReminderConfig, now: datetime,
 ) -> None:
     assert verdict.slot is not None
-    next_due = slot_due_at(_parse_posted_at(request.created_at), verdict.slot + 1, config)
     journal.mark_sent(
-        request.key, request.message_id, verdict.slot, _timestamp(now), _timestamp(next_due)
+        request.key, request.message_id, verdict.slot, _timestamp(now),
+        _next_due(_parse_posted_at(request.created_at), verdict.slot, config),
     )
 
 
@@ -305,6 +329,11 @@ def compose_reminder(reminder: ApprovalReminder) -> str:
     return f"⏰ 승인 대기 {elapsed}{link_line}"
 
 
+def calling_owner(owner_id: str | None, body: str) -> str:
+    """A reminder message calls the owner once, so it reaches their phone (owner 2026-12-12)."""
+    return f"<@{owner_id}> {body}" if _snowflake(owner_id) else body
+
+
 def authorize_delivery(scope: DeliveryScope, target: DeliveryTarget) -> bool:
     """Allow only policy-confined endpoints with a matching route and id."""
     if not _snowflake(target.channel_id):
@@ -366,6 +395,11 @@ class ReminderContext:
     guild_id_for: Callable[[str], str | None] | None = None
     source_channel_id_for: Callable[[ApprovalRequest], str] | None = None
     space_for: Callable[[str], Space] | None = None
+    #: The owner's Discord user id: each reminder message mentions them once.
+    owner_id: str | None = None
+    #: The owner's notice channel (``owner_notice_channel_id``): a card's first ping also
+    #: leaves its link line there, in case the card's own thread is buried.
+    owner_channel_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,9 +423,29 @@ class _PointerSender:
     context: ReminderContext
 
     def send(self, request: ApprovalRequest, slot: int, due_at: datetime) -> None:
-        del slot, due_at
+        del due_at
         channel_id, body = self.pointer(request)
-        self.context.deliver(channel_id, body)
+        notice = self.owner_notice(request, slot, channel_id, body)
+        self.context.deliver(channel_id, calling_owner(self.context.owner_id, body))
+        if notice is not None:
+            self.context.deliver(*notice)
+
+    def owner_notice(
+        self, request: ApprovalRequest, slot: int, source_channel_id: str, body: str,
+    ) -> tuple[str, str] | None:
+        """The card's link line for the owner channel on its first ping, else nothing.
+
+        It carries no mention: the same ping already calls the owner in the card's thread.
+        """
+        channel_id = self.context.owner_channel_id
+        if (not _snowflake(channel_id) or channel_id == source_channel_id
+                or not first_ping(request, slot, self.context.journal, self.context.config)):
+            return None
+        assert channel_id is not None
+        target = DeliveryTarget(channel_id, DeliveryRoute.OWNER)
+        if not authorize_delivery(DeliveryScope(source_channel_id, channel_id), target):
+            raise ReminderBoundaryError("reminder target is outside the approval surface")
+        return target.channel_id, body
 
     def pointer(self, request: ApprovalRequest) -> tuple[str, str]:
         source_channel_id = (
@@ -465,6 +519,7 @@ def dispatch_owner_approval_reminders(
     """
     verdicts: list[ReminderVerdict | None] = []
     groups: dict[str, list[tuple[ReminderCall, ReminderVerdict, datetime, str, int]]] = {}
+    notices: dict[int, tuple[str, str]] = {}
     with ExitStack() as leases:
         for call in calls:
             request, context = call.request, call.context
@@ -482,16 +537,22 @@ def dispatch_owner_approval_reminders(
                 )
                 if verdict.outcome is ReminderOutcome.SENT:
                     assert verdict.slot is not None and verdict.due_at is not None
-                    channel, body = _PointerSender(context).pointer(request)
+                    sender = _PointerSender(context)
+                    channel, body = sender.pointer(request)
+                    notice = sender.owner_notice(request, verdict.slot, channel, body)
+                    if notice is not None:
+                        notices[len(verdicts)] = notice
                     groups.setdefault(channel, []).append((call, verdict, now, body, len(verdicts)))
                 verdicts.append(verdict)
             except Exception as error:
                 if on_error is None:
                     raise
                 on_error(request, error)
+        owner_lines: dict[str, list[tuple[ReminderCall, str]]] = {}
         for channel, group in groups.items():
             try:
-                group[0][0].context.deliver(channel, "\n".join(item[3] for item in group))
+                group[0][0].context.deliver(channel, calling_owner(
+                    group[0][0].context.owner_id, "\n".join(item[3] for item in group)))
             except Exception as error:
                 if on_error is None:
                     raise
@@ -500,6 +561,9 @@ def dispatch_owner_approval_reminders(
                     on_error(call.request, error)
                 continue
             for call, verdict, now, _, index in group:
+                if index in notices:
+                    owner_channel, line = notices[index]
+                    owner_lines.setdefault(owner_channel, []).append((call, line))
                 try:
                     _mark_sent(call.request, verdict, call.context.journal, call.context.config, now)
                     if on_sent is not None:
@@ -508,5 +572,15 @@ def dispatch_owner_approval_reminders(
                     if on_error is None:
                         raise
                     verdicts[index] = None
+                    on_error(call.request, error)
+        # The owner-channel line follows a delivered ping; the ping itself is already
+        # recorded, so a failure here is reported but never re-sends the thread line.
+        for channel, lines in owner_lines.items():
+            try:
+                lines[0][0].context.deliver(channel, "\n".join(line for _, line in lines))
+            except Exception as error:
+                if on_error is None:
+                    raise
+                for call, _ in lines:
                     on_error(call.request, error)
     return tuple(verdict for verdict in verdicts if verdict is not None)

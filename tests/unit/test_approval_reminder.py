@@ -23,7 +23,7 @@ from automation.interop.approval_reminder import (
 
 KEY = "mail:compose:42"
 POSTED = datetime(2026, 8, 14, 0, 0, tzinfo=UTC)
-CONFIG = ReminderConfig(initial_delay=timedelta(hours=3), repeat_interval=timedelta(hours=1))
+CONFIG = ReminderConfig(ping_at=(timedelta(hours=3), timedelta(hours=4), timedelta(hours=5)))
 
 
 def _request(message_id: str = "message-1", created_at: str = "2026-08-14T00:00:00Z") -> ApprovalRequest:
@@ -65,25 +65,26 @@ def test_due_boundaries_are_anchored_to_original_post_time(tmp_path: Path) -> No
     assert verdict.outcome is ReminderOutcome.NOT_DUE and sender.slots == []
 
     verdict, _, sender = _dispatch(tmp_path, POSTED + timedelta(hours=3))
-    assert (verdict.outcome, verdict.slot, sender.slots) == (ReminderOutcome.SENT, 0, [0])
+    assert (verdict.outcome, verdict.slot, sender.slots) == (ReminderOutcome.SENT, 180, [180])
 
     verdict, _, sender = _dispatch(tmp_path, POSTED + timedelta(hours=4))
-    assert (verdict.outcome, verdict.slot, sender.slots) == (ReminderOutcome.SENT, 1, [1])
+    assert (verdict.outcome, verdict.slot, sender.slots) == (ReminderOutcome.SENT, 240, [240])
 
 
 def test_due_slot_uses_wall_clock_anchor_without_cumulative_drift() -> None:
     assert due_slot(POSTED, POSTED + timedelta(hours=2, minutes=59), CONFIG) is None
-    assert due_slot(POSTED, POSTED + timedelta(hours=3), CONFIG) == 0
-    assert due_slot(POSTED, POSTED + timedelta(hours=5, minutes=47), CONFIG) == 2
+    assert due_slot(POSTED, POSTED + timedelta(hours=3), CONFIG) == 180
+    assert due_slot(POSTED, POSTED + timedelta(hours=5, minutes=47), CONFIG) == 300
+    assert due_slot(POSTED, POSTED + timedelta(days=9), CONFIG) == 300
 
 
 def test_catch_up_emits_latest_slot_once_instead_of_flooding_history(tmp_path: Path) -> None:
     now = POSTED + timedelta(hours=5, minutes=47)
     first, _, sender = _dispatch(tmp_path, now)
     second, _, sender = _dispatch(tmp_path, now, sender=sender)
-    assert (first.outcome, first.slot) == (ReminderOutcome.SENT, 2)
+    assert (first.outcome, first.slot) == (ReminderOutcome.SENT, 300)
     assert second.outcome is ReminderOutcome.ALREADY_CLAIMED
-    assert sender.slots == [2]
+    assert sender.slots == [300]
 
 
 def test_restart_keeps_claim_and_sent_history(tmp_path: Path) -> None:
@@ -99,7 +100,7 @@ def test_restart_keeps_claim_and_sent_history(tmp_path: Path) -> None:
     )
     assert verdict.outcome is ReminderOutcome.ALREADY_CLAIMED and sender.slots == []
     history = restarted_store.history(KEY, "message-1")
-    assert [(item.slot, item.state) for item in history] == [(0, "sent")]
+    assert [(item.slot, item.state) for item in history] == [(180, "sent")]
 
 
 def test_corrupt_persistent_state_fails_closed_without_send(tmp_path: Path) -> None:
@@ -141,7 +142,7 @@ def test_unverifiable_lifecycle_fails_closed_without_retiring(tmp_path: Path) ->
     )
     assert verdict.outcome is ReminderOutcome.DEFERRED and sender.slots == []
     retry, _, sender = _dispatch(tmp_path, POSTED + timedelta(hours=3), Observer(), sender=sender)
-    assert retry.outcome is ReminderOutcome.SENT and sender.slots == [0]
+    assert retry.outcome is ReminderOutcome.SENT and sender.slots == [180]
 
 
 def test_superseded_message_does_not_poison_new_message_with_same_key(tmp_path: Path) -> None:
@@ -152,7 +153,7 @@ def test_superseded_message_does_not_poison_new_message_with_same_key(tmp_path: 
     new_request = _request("new", "2026-08-14T04:00:00Z")
     new, _, sender = _dispatch(tmp_path, POSTED + timedelta(hours=7), request=new_request)
     assert old.outcome is ReminderOutcome.RETIRED
-    assert (new.outcome, new.slot, sender.slots) == (ReminderOutcome.SENT, 0, [0])
+    assert (new.outcome, new.slot, sender.slots) == (ReminderOutcome.SENT, 180, [180])
 
 
 def test_disabled_config_never_probes_or_sends(tmp_path: Path) -> None:
@@ -168,9 +169,11 @@ def test_disabled_config_never_probes_or_sends(tmp_path: Path) -> None:
 
 def test_invalid_intervals_are_rejected() -> None:
     with pytest.raises(ValueError):
-        ReminderConfig(initial_delay=timedelta(hours=-1))
+        ReminderConfig(ping_at=(timedelta(hours=-1),))
     with pytest.raises(ValueError):
-        ReminderConfig(repeat_interval=timedelta(0))
+        ReminderConfig(ping_at=())
+    with pytest.raises(ValueError):
+        ReminderConfig(ping_at=(timedelta(hours=6), timedelta(hours=1)))
 
 
 def test_send_failure_keeps_claim_to_prevent_uncertain_duplicate(tmp_path: Path) -> None:
@@ -184,7 +187,7 @@ def test_send_failure_keeps_claim_to_prevent_uncertain_duplicate(tmp_path: Path)
     assert retry.outcome is ReminderOutcome.ALREADY_CLAIMED and sender.slots == []
 
     next_slot, _, sender = _dispatch(tmp_path, POSTED + timedelta(hours=4), sender=sender)
-    assert next_slot.outcome is ReminderOutcome.SENT and sender.slots == [1]
+    assert next_slot.outcome is ReminderOutcome.SENT and sender.slots == [240]
 
 
 def _concurrent_worker(root: str, barrier, output) -> None:
