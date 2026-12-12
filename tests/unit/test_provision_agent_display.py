@@ -88,12 +88,8 @@ def test_seed_scopes_the_override_to_discord_tool_progress(account: str) -> None
 
 
 @pytest.mark.parametrize("account", ["agent", "peer"])
-def test_seed_starts_hourly_approval_reminders_after_one_hour(account: str) -> None:
-    """Provisioning must preserve the owner's one-hour reminder policy."""
+def test_seed_calls_the_owner_at_one_six_and_twenty_four_hours(account: str) -> None:
+    """Provisioning seeds the owner's reminder schedule: first call after one hour."""
     reminders = _rendered_config(account)["approval_reminders"]
 
-    assert reminders == {
-        "enabled": True,
-        "initial_delay": "1h",
-        "repeat_interval": "1h",
-    }
+    assert reminders == {"enabled": True, "ping_at": "1h, 6h, 24h"}

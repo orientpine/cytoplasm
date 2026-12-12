@@ -171,6 +171,8 @@ class RepairApprovalWatcher:
                 guild_id=guild_id,
                 guild_id_for=resolve_guild,
                 space_for=lambda _channel: stored_reminder_space(pending.surface),
+                # No owner_channel_id: this transport posts only to the card's stored surface.
+                owner_id=self.owner_id,
             )
             if reminders is None:
                 dispatch_owner_approval_reminder(request, decision, lease, context)

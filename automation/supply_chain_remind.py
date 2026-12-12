@@ -138,12 +138,10 @@ def _config_for(kind: ApprovalKind, config: ApprovalReminderConfig) -> ApprovalR
             continue
         if entry.ttl_seconds is None:
             return config
-        interval = timedelta(seconds=entry.ttl_seconds)
-        return ApprovalReminderConfig(
-            enabled=config.enabled,
-            initial_delay=interval,
-            repeat_interval=interval,
-        )
+        interval = timedelta(minutes=-(-entry.ttl_seconds // 60))  # pings are whole minutes
+        # The kind's TTL is its first ping; the default schedule's later times follow it.
+        later = tuple(offset for offset in config.ping_at if offset > interval)
+        return ApprovalReminderConfig(enabled=config.enabled, ping_at=(interval, *later))
     return config
 
 
@@ -160,6 +158,8 @@ def remind_unanswered(
     clock: Clock,
     on_error: ReportError,
     on_sent: Callable[[str], None] | None = None,
+    owner_id: str | None = None,
+    owner_channel_id: str | None = None,
 ) -> tuple[ReminderVerdict, ...]:
     """Send due pointers only for records this tick proved are still unanswered."""
     reminders: list[ReminderCall] = []
@@ -180,7 +180,7 @@ def remind_unanswered(
             # Invalid bindings must remain visible on subsequent ticks, not disappear
             # behind an uncertain-delivery claim.
             cadence = _config_for(kind, config)
-            due = clock() >= datetime.fromisoformat(request.created_at.replace("Z", "+00:00")) + cadence.initial_delay
+            due = clock() >= datetime.fromisoformat(request.created_at.replace("Z", "+00:00")) + cadence.ping_at[0]
             channel_id = (channel_of(record) if config.enabled and due
                           and decision_of(request.message_id) == "absent" else None)
             context = ReminderContext(
@@ -191,6 +191,8 @@ def remind_unanswered(
                 clock=clock,
                 guild_id_for=guild_of,
                 source_channel_id_for=_StoredChannel(record, channel_of, channel_id),
+                owner_id=owner_id,
+                owner_channel_id=owner_channel_id,
             )
             reminders.append(ReminderCall(request, _DecisionWatcher(decision_of), lease, context))
         except (

@@ -278,6 +278,7 @@ def run_once(
     now: datetime,
     reminder_config: object | None = None,
     draft_record: Callable[[str], dict] = _load_draft_record,
+    owner_channel_id: str | None = None,
 ) -> None:
     """Apply only unambiguous bound owner reactions and retain uncertain entries."""
     snapshot = store.load()
@@ -285,6 +286,7 @@ def run_once(
     _process_entries(
         snapshot, store, owner_id, discord, commands, draft_sha256, now,
         reminder_config=reminder_config, failures=failures, draft_record=draft_record,
+        owner_channel_id=owner_channel_id,
     )
     sweep_orphan_drafts(snapshot, commands=commands, discord=discord, now=now)
     fatal_failures = tuple(error for error in failures if error.fatal)
@@ -406,6 +408,7 @@ def _process_entries(
     reminder_config: object | None = None,
     failures: list[ConfirmWatchError] | None = None,
     draft_record: Callable[[str], dict] = _load_draft_record,
+    owner_channel_id: str | None = None,
 ) -> tuple[PendingConfirm, ...]:
     retained: list[PendingConfirm] = []
     reminders = []
@@ -450,6 +453,9 @@ def _process_entries(
                         guild_id_for=reminder.channel_guild_resolver(
                             lambda channel_id: discord.fetch_channel(channel_id)
                         ),
+                        # A mounted skill on an older release runtime keeps its plain reminder.
+                        **({"owner_id": owner_id, "owner_channel_id": owner_channel_id}
+                           if getattr(reminder, "ACCEPTS_OWNER_PING", False) else {}),
                     )
                     reminders.append(reminder.ReminderCall(request, decision, lease, context))
                 resolutions.append((entry, request, decision, lease))
@@ -619,6 +625,7 @@ def main() -> int:
             store=PendingConfirmStore(), owner_id=owner, discord=DiscordApi(owner),
             commands=CliCommands(scripts / "calendar_cli.py"), draft_sha256=_draft_sha256,
             now=datetime.now(UTC), reminder_config=config,
+            owner_channel_id=owner_notice.owner_notice_channel() or None,
         )
     except ConfirmBatchError as error:
         return error.exit_code

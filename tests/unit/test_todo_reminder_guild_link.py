@@ -49,7 +49,7 @@ def test_todo_reminder_links_original_card_with_guild_id(
         approval_log=item.log,
         lease=FileKeyLease(tmp_path / "state" / "approval-leases"),
         now=datetime(2026, 8, 16, 12, 30, tzinfo=UTC),
-        reminder_config=ApprovalReminderConfig(initial_delay=timedelta(minutes=1), repeat_interval=timedelta(hours=1)),
+        reminder_config=ApprovalReminderConfig(ping_at=(timedelta(minutes=1),)),
     )
 
     # Then: the original approval card link names its guild, not @me.

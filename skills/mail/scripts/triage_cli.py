@@ -403,6 +403,8 @@ _DM_NOTIFIABLE_METHODS: Final = frozenset({"manual_reaction"})
 #: unset, ``_remind_pending`` sends at once (direct callers and stubbed tests keep the
 #: two-argument call).
 _REMINDER_BATCH: ContextVar[list | None] = ContextVar("mail_reminder_batch", default=None)
+#: Set by ``cmd_watch`` for one tick: the owner notice channel a card's first ping also names.
+_OWNER_CHANNEL: ContextVar[str | None] = ContextVar("mail_owner_channel", default=None)
 
 
 def _deliver_reminder(channel_id: str, content: str) -> None:
@@ -411,12 +413,29 @@ def _deliver_reminder(channel_id: str, content: str) -> None:
     triage_digest_thread.deliver_reminder(channel_id, content)
 
 
+def _owner_channel() -> str | None:
+    """The owner notice channel, resolved once per watch tick by the one owner-notice resolver."""
+    reminder = triage_approval._repo_module("approval_reminder")  # also puts the repo root on sys.path
+    if not getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        return None
+    from automation.owner_notice import owner_notice_channel
+
+    return owner_notice_channel() or None
+
+
 def _remind_pending(draft: dict, config: object | None) -> None:
     if config is None:
         return
     lifecycle = triage_approval.lifecycle()
     reminder = triage_approval._repo_module("approval_reminder")
     lease_module = triage_approval._lease_module()
+    owner = {}
+    if getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        try:  # no owner id means a reminder without a mention, never a failed tick
+            owner_id = triage_confirm.owner_id()
+        except triage_gate.GateError:
+            owner_id = None
+        owner = {"owner_id": owner_id, "owner_channel_id": _OWNER_CHANNEL.get()}
     guild_id = draft.get("approval_guild_id")
     guild_id_for = reminder.channel_guild_resolver(triage_confirm.fetch_channel)
     context = reminder.ReminderContext(
@@ -428,6 +447,7 @@ def _remind_pending(draft: dict, config: object | None) -> None:
         clock=lambda: datetime.now(UTC),
         guild_id=guild_id if isinstance(guild_id, str) and guild_id else None,
         space_for=lambda _channel: reminder.stored_reminder_space(draft.get("surface")),
+        **owner,
     )
     call = reminder.ReminderCall(
         triage_approval.request_of(draft),
@@ -569,6 +589,8 @@ def cmd_watch(_args: argparse.Namespace) -> int:
     reminders = []
     pending_drafts = []
     failed_reminders = set()
+    owner_channel = _OWNER_CHANNEL.set(
+        _owner_channel() if getattr(_args, "reminder_config", None) is not None else None)
     batch = _REMINDER_BATCH.set(reminders)
     try:
         for draft in triage_gate.list_drafts():
@@ -607,6 +629,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
                       f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
     finally:
         _REMINDER_BATCH.reset(batch)
+        _OWNER_CHANNEL.reset(owner_channel)
     triage_approval.triage_approval_gate.retry_thread_marks(pending_drafts)
     # A card without ✅⛔ has no buttons for the owner: a reaction that still fails fails the tick.
     if triage_approval.triage_approval_gate.fill_missing_reactions(triage_gate.list_drafts()):

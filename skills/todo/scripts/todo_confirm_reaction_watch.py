@@ -105,6 +105,13 @@ class TodoOwnerDecision:
                 )
 
 
+def _owner_ping(reminder: object, owner_id: str, owner_channel_id: str | None) -> dict[str, str | None]:
+    """Owner mention and notice channel, when the release runtime takes them (mounted skill)."""
+    if not getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        return {}
+    return {"owner_id": owner_id, "owner_channel_id": owner_channel_id}
+
+
 def run_once(
     *,
     store: TodoApprovalStore,
@@ -116,6 +123,7 @@ def run_once(
     now: datetime,
     record_approval: RecordApproval = append_manual_approval,
     reminder_config: object | None = None,
+    owner_channel_id: str | None = None,
 ) -> None:
     moment = now.astimezone(UTC)
     try:
@@ -156,6 +164,7 @@ def run_once(
                     if isinstance(record.approval_guild_id, str) else None,
                     guild_id_for=reminder.channel_guild_resolver(transport.fetch_channel),
                     space_for=lambda _channel, surface=record.surface: reminder.stored_reminder_space(surface),
+                    **_owner_ping(reminder, owner_id, owner_channel_id),
                 )
                 reminders.append(reminder.ReminderCall(request, decision, lease, context))
             resolutions.append((request, decision))
@@ -267,7 +276,13 @@ def main() -> int:
         config = _repo_module(
             "approval_reminder_config"
         ).load_approval_reminder_config()
+        owner_channel = None
+        if getattr(_repo_module("approval_reminder"), "ACCEPTS_OWNER_PING", False):
+            from automation.owner_notice import owner_notice_channel  # repo root is on sys.path
+
+            owner_channel = owner_notice_channel() or None
         run_once(
+            owner_channel_id=owner_channel,
             store=TodoApprovalStore(root),
             owner_id=owner_id,
             transport=transport,

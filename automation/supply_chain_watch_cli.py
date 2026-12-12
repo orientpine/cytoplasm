@@ -43,6 +43,7 @@ from automation.skill_store import STORE_ROOT
 from automation.supply_chain_plan import PendingRequest
 from automation.supply_chain_reconcile import Reconciled, reconcile
 from automation.supply_chain_shadow_watch import run_shadow_check
+from automation.owner_notice import owner_notice_channel
 from automation.supply_chain_remind import remind_unanswered
 from automation.supply_chain_watch import (
     FailureAttempt,
@@ -251,6 +252,8 @@ def main() -> int:
         clock=lambda: datetime.now(UTC),
         on_error=reminder_error,
         on_sent=lambda key: reminder_failures.pop(key, None),
+        owner_id=owner_id,
+        owner_channel_id=owner_notice_channel() or None,
     )
     if tick.succeeded:
         pending = {result.request.key for result in results

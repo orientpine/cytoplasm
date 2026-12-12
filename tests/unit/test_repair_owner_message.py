@@ -34,9 +34,9 @@ PENDING = PendingRepairApproval(
     policy_version=POLICY_VERSION,
 )
 # Reminder wire bytes are shared minimum-information pointers, not approval cards.
-LEGACY_FALLBACK: Final = "⏰ 승인 대기 3시간"
+LEGACY_FALLBACK: Final = "<@555> ⏰ 승인 대기 3시간"
 GUILD_FALLBACK: Final = (
-    "⏰ 승인 대기 3시간 · [승인 카드](<https://discord.com/channels/111/222/333>)"
+    "<@555> ⏰ 승인 대기 3시간 · [승인 카드](<https://discord.com/channels/111/222/333>)"
 )
 
 
@@ -194,7 +194,7 @@ def test_reminder_sends_pointer_without_rendering_an_approval_envelope(
     assert len(wire.posts) == 1
     path, body = wire.posts[0]
     assert path == "/channels/222/messages"
-    expected = "⏰ 승인 대기 3시간"
+    expected = "<@555> ⏰ 승인 대기 3시간"
     if guild_id:
         expected += f" · [승인 카드](<https://discord.com/channels/{guild_id}/222/333>)"
     assert body == expected

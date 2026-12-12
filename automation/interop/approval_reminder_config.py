@@ -19,9 +19,14 @@ from typing import Final, Protocol, cast
 
 SECTION: Final = "approval_reminders"
 DEFAULT_ENABLED: Final = True
-DEFAULT_INITIAL_DELAY: Final = timedelta(hours=3)
-DEFAULT_REPEAT_INTERVAL: Final = timedelta(hours=1)
-_ALLOWED_KEYS: Final = frozenset({"enabled", "initial_delay", "repeat_interval"})
+#: When an unanswered card calls the owner, counted from the card's post. Owner 2026-12-12
+#: "알람이 안보였어": an hourly line that never mentioned them piled up for a day unseen, so a
+#: reminder now calls them a few times (an hour, the same afternoon, a day later) and then stops.
+DEFAULT_PING_AT: Final = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
+#: Keys of the retired hourly schedule. Installed config files still carry them, so they are
+#: still validated (a typo fails at startup) but no longer schedule anything.
+_RETIRED_KEYS: Final = frozenset({"initial_delay", "repeat_interval"})
+_ALLOWED_KEYS: Final = frozenset({"enabled", "ping_at"}) | _RETIRED_KEYS
 _DURATION = re.compile(
     r"^(?P<value>\d+)\s*(?P<unit>m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$",
     re.IGNORECASE,
@@ -38,19 +43,17 @@ class ApprovalReminderConfig:
     """Validated settings consumed by the shared reminder scheduler."""
 
     enabled: bool = DEFAULT_ENABLED
-    initial_delay: timedelta = DEFAULT_INITIAL_DELAY
-    repeat_interval: timedelta = DEFAULT_REPEAT_INTERVAL
+    ping_at: tuple[timedelta, ...] = DEFAULT_PING_AT
 
     def __post_init__(self) -> None:
-        _require_positive_interval("initial_delay", self.initial_delay)
-        _require_positive_interval("repeat_interval", self.repeat_interval)
-
-
-def _require_positive_interval(name: str, value: timedelta) -> None:
-    if value <= timedelta(0):
-        raise ApprovalReminderConfigError(
-            f"{SECTION}.{name} must be greater than zero"
-        )
+        if not self.ping_at:
+            raise ApprovalReminderConfigError(f"{SECTION}.ping_at must name at least one time")
+        if any(value <= timedelta(0) for value in self.ping_at):
+            raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be greater than zero")
+        if any(value % timedelta(minutes=1) for value in self.ping_at):
+            raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be whole minutes")
+        if any(later <= earlier for earlier, later in zip(self.ping_at, self.ping_at[1:])):
+            raise ApprovalReminderConfigError(f"{SECTION}.ping_at must be strictly increasing")
 
 
 def _duration_minutes(value: object, *, name: str) -> int:
@@ -95,16 +98,33 @@ def parse_approval_reminder_config(config: object) -> ApprovalReminderConfig:
     enabled = section_mapping.get("enabled", DEFAULT_ENABLED)
     if not isinstance(enabled, bool):
         raise ApprovalReminderConfigError(f"{SECTION}.enabled must be true or false")
-    initial = section_mapping.get("initial_delay", "3h")
-    repeat = section_mapping.get("repeat_interval", "1h")
+    for retired in sorted(_RETIRED_KEYS & {str(key) for key in section_mapping}):
+        _duration_minutes(section_mapping[retired], name=retired)
+    if "ping_at" not in section_mapping:
+        return ApprovalReminderConfig(enabled=enabled)
     return ApprovalReminderConfig(
         enabled=enabled,
-        initial_delay=timedelta(
-            minutes=_duration_minutes(initial, name="initial_delay")
+        ping_at=tuple(
+            timedelta(minutes=_duration_minutes(value, name="ping_at"))
+            for value in _ping_values(section_mapping["ping_at"])
         ),
-        repeat_interval=timedelta(
-            minutes=_duration_minutes(repeat, name="repeat_interval")
-        ),
+    )
+
+
+def _ping_values(value: object) -> tuple[object, ...]:
+    """``ping_at`` is a YAML list or one comma-separated string such as ``1h, 6h, 24h``.
+
+    The flat path loader hands a flow list ``[1h, 6h, 24h]`` over as that same string.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        return tuple(part.strip().strip("'\"") for part in text.split(","))
+    if isinstance(value, (list, tuple)):
+        return tuple(cast("list[object] | tuple[object, ...]", value))
+    raise ApprovalReminderConfigError(
+        f"{SECTION}.ping_at must be a list of durations such as '1h, 6h, 24h'"
     )
 
 
@@ -112,8 +132,9 @@ def _load_yaml(path: Path) -> Mapping[str, object]:
     """Read only this feature's flat YAML section with the standard library.
 
     Production watchers use Hermes' canonical full-file loader. This path hook is for
-    deterministic validation and intentionally recognizes only the three scalar keys
-    owned by this module rather than introducing a second general YAML implementation.
+    deterministic validation and intentionally recognizes only the flat scalar keys
+    owned by this module (``ping_at`` as one comma-separated string) rather than
+    introducing a second general YAML implementation.
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()

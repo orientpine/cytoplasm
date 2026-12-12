@@ -227,7 +227,7 @@ class ReminderJournal:
             self._write(key, message_id, data)
 
     def claim(self, key: str, message_id: str, slot: int, due_at: str,
-              next_due_at: str, at: str) -> bool:
+              next_due_at: str | None, at: str) -> bool:
         data = self._read(key, message_id)
         if data.get("retired") is not None:
             return False
@@ -243,7 +243,7 @@ class ReminderJournal:
         return True
 
     def mark_sent(self, key: str, message_id: str, slot: int,
-                  sent_at: str, next_due_at: str) -> None:
+                  sent_at: str, next_due_at: str | None) -> None:
         data = self._read(key, message_id)
         slots = data["slots"]
         assert isinstance(slots, dict)

@@ -88,7 +88,7 @@ def test_failed_batch_keeps_claims_and_allows_next_slot(tmp_path: Path) -> None:
     ] * 2
     posts: list[tuple[str, str]] = []
     later = tuple(replace(call, context=replace(
-        call.context, clock=lambda: NOW + timedelta(hours=1),
+        call.context, clock=lambda: NOW + timedelta(hours=3),
         deliver=lambda channel, body: posts.append((channel, body)),
     )) for call in calls)
     # When: the next scheduled slot becomes due.

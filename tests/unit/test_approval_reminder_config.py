@@ -14,28 +14,28 @@ from automation.interop.approval_reminder_config import (
 )
 
 
-def test_omitted_section_preserves_backward_compatible_defaults() -> None:
+def test_omitted_section_calls_the_owner_at_one_six_and_twenty_four_hours() -> None:
     config = parse_approval_reminder_config({"model": {"default": "example"}})
     assert config == ApprovalReminderConfig(
         enabled=True,
-        initial_delay=timedelta(hours=3),
-        repeat_interval=timedelta(hours=1),
+        ping_at=(timedelta(hours=1), timedelta(hours=6), timedelta(hours=24)),
     )
 
 
-def test_explicit_values_use_existing_hermes_duration_forms() -> None:
+@pytest.mark.parametrize("ping_at", ["90m, 2h, 1d", ["90m", "2h", "1d"]])
+def test_explicit_values_use_existing_hermes_duration_forms(ping_at: object) -> None:
     config = parse_approval_reminder_config(
-        {
-            "approval_reminders": {
-                "enabled": False,
-                "initial_delay": "90m",
-                "repeat_interval": "2h",
-            }
-        }
+        {"approval_reminders": {"enabled": False, "ping_at": ping_at}}
     )
     assert config.enabled is False
-    assert config.initial_delay == timedelta(minutes=90)
-    assert config.repeat_interval == timedelta(hours=2)
+    assert config.ping_at == (timedelta(minutes=90), timedelta(hours=2), timedelta(days=1))
+
+
+def test_retired_hourly_keys_of_installed_configs_still_load_but_no_longer_schedule() -> None:
+    config = parse_approval_reminder_config(
+        {"approval_reminders": {"enabled": True, "initial_delay": "1h", "repeat_interval": "1h"}}
+    )
+    assert config == ApprovalReminderConfig()
 
 
 def test_individual_values_can_be_omitted() -> None:
@@ -54,6 +54,11 @@ def test_individual_values_can_be_omitted() -> None:
         ("repeat_interval", "0h"),
         ("repeat_interval", "1.5h"),
         ("repeat_interval", 60),
+        ("ping_at", "1h, 0m"),
+        ("ping_at", "6h, 1h"),
+        ("ping_at", ""),
+        ("ping_at", 60),
+        ("ping_at", ["1h", "bad"]),
     ],
 )
 def test_invalid_or_non_positive_intervals_fail_at_load_with_key_name(
@@ -97,6 +102,18 @@ def test_path_loader_reuses_yaml_and_reports_startup_errors(tmp_path: Path) -> N
     )
     with pytest.raises(ApprovalReminderConfigError, match="initial_delay"):
         load_approval_reminder_config(path=path)
+
+
+def test_ping_times_must_be_whole_minutes() -> None:
+    with pytest.raises(ApprovalReminderConfigError, match="whole minutes"):
+        ApprovalReminderConfig(ping_at=(timedelta(seconds=90),))
+
+
+def test_path_loader_reads_a_flow_list_of_ping_times(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    for listed in ("[2h, 12h]", '["2h", "12h"]', "['2h', '12h']"):
+        path.write_text(f"approval_reminders:\n  ping_at: {listed}\n", encoding="utf-8")
+        assert load_approval_reminder_config(path=path).ping_at == (timedelta(hours=2), timedelta(hours=12))
 
 
 def test_loader_rejects_ambiguous_sources(tmp_path: Path) -> None:

@@ -155,8 +155,7 @@ EOF
 # to retain the same defaults.
 approval_reminders:
   enabled: true
-  initial_delay: 1h
-  repeat_interval: 1h
+  ping_at: 1h, 6h, 24h
 
 # Discord 로 나가는 것은 의미 있는 문장(interim assistant·최종 응답·승인 요청)이고,
 # 도구 실행 진행 라인은 나가지 않는다. 공개 채널은 discord-public-message-policy 가
