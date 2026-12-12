@@ -10,7 +10,7 @@ ko = "짱도리"
 nick = "짱돌"
 dir = "zzangdori"
 default = true
-summary = "리드 — 소유자의 대화 채널에서 일을 받아 lane 을 열고, 다른 도리를 돌보고, 저장소·릴리스를 맡는다"
+summary = "리드 — 소유자의 대화 채널에서 일을 받아 lane 을 열고, 저장소·릴리스를 맡는다. 비서 도리를 두지 않으면(기본) 메일·일정·할 일·문서도 문지기 명령으로 직접 한다"
 
 [[role]]
 key = "yoodori"
@@ -18,8 +18,8 @@ name = "YooDori"
 ko = "유도리"
 nick = "유돌"
 dir = "yoodori"
-default = true
-summary = "비서 — 메일·일정·할 일·문서·기억·회의록을 cytoplasm 스킬과 승인 카드로 처리한다"
+default = false
+summary = "비서(선택) — 메일·일정·할 일·문서·기억·회의록을 리드 대신 따로 맡는다. 고르지 않으면 리드가 같은 명령·승인 카드로 직접 한다"
 
 [[role]]
 key = "okdori"

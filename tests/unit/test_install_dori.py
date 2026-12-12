@@ -1,6 +1,6 @@
 """도리 프로필 설치기 — 고정 포크와 기본 도리 구성을 깔되, 이미 있는 것은 덮지 않는다.
 
-다른 설치자가 cytoplasm 을 받아 "도리"를 고르면 리드와 비서가 깔리고, 소유자의 기존 도리
+다른 설치자가 cytoplasm 을 받아 "도리"를 고르면 리드 하나가 비서 일까지 맡아 깔리고, 소유자의 기존 도리
 폴더는 재설치로 바뀌지 않아야 한다. 포크는 로컬 git 저장소가 대신하고, bun 은 기록만 하는
 가짜 runner 가 대신한다(네트워크·실제 bun link 없음).
 """
@@ -86,20 +86,20 @@ def _tree(root: Path) -> list[str]:
     return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
-def test_the_dry_run_plans_lead_and_secretary_and_writes_nothing(
+def test_the_dry_run_plans_the_lead_alone_and_writes_nothing(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _run(home, "--dry-run") == 0
 
     out = capsys.readouterr().out
     assert "DORI-PIN repo=" in out and "DORI-PLAN-OK" in out
-    assert "역할: lead(짱돌), yoodori(유돌)" in out
-    assert "okdori" not in out and "moodori" not in out
+    assert "역할: lead(짱돌)" in out.splitlines()
+    assert "dori-role-yoodori" not in out and "okdori" not in out and "moodori" not in out
     assert _tree(home) == []
 
 
 def test_optional_roles_are_added_only_when_named(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert _run(home, "--dry-run", "--role", "okdori", "--role", "moodori", "--role", "gongdori") == 0
+    assert _run(home, "--dry-run", "--role", "yoodori", "--role", "okdori", "--role", "moodori", "--role", "gongdori") == 0
     assert "lead(짱돌), yoodori(유돌), okdori(옥돌), moodori(무돌), gongdori(공돌)" in capsys.readouterr().out
 
     assert _run(home, "--dry-run", "--role", "nope") == 2
@@ -120,6 +120,39 @@ def test_every_role_renders_completely_and_carries_no_personal_value(home: Path)
         assert public_gate.scan_text(str(entry.path), entry.content, denylist) == [], entry.path
         if entry.path.name == "AGENTS.md":
             assert "형" in entry.content and entry.role.name in entry.content
+
+
+def _rendered(home: Path, *chosen: str) -> dict[str, str]:
+    options = dori.Options(home / ".dori" / "src", home / "s", home / "Documents", home, "형", "aoe", chosen, True)
+    files = dori.role_files(dori.select_roles(dori.load_roles(), options.roles), options)
+    return {e.path.relative_to(home / "Documents").as_posix(): e.content for e in files}
+
+
+_SECRETARY_COMMANDS = ("mail-compose", "calendar-request", "mail-sync", "day-summary", "automation.effect_request")
+
+
+def test_the_default_lead_alone_carries_the_secretary_commands(home: Path) -> None:
+    files = _rendered(home)
+
+    assert set(files) == {"zzangdori/AGENTS.md", "zzangdori/avatar.md"}
+    for command in _SECRETARY_COMMANDS:
+        assert command in files["zzangdori/AGENTS.md"], command
+
+
+def test_choosing_the_secretary_moves_its_commands_out_of_the_lead(home: Path) -> None:
+    files = _rendered(home, "yoodori", "moodori", "gongdori")
+
+    for command in _SECRETARY_COMMANDS:
+        assert command not in files["zzangdori/AGENTS.md"], command
+        assert command in files["yoodori/AGENTS.md"], command
+    assert "유도리" in files["moodori/AGENTS.md"] and "유도리" in files["gongdori/AGENTS.md"]
+
+
+def test_without_the_secretary_the_other_doris_hand_its_work_to_the_lead(home: Path) -> None:
+    files = _rendered(home, "moodori", "gongdori")
+
+    for name in ("moodori/AGENTS.md", "gongdori/AGENTS.md"):
+        assert "짱도리" in files[name] and "유도리" not in files[name], name
 
 
 def test_the_five_avatars_share_one_family_header() -> None:
@@ -150,7 +183,7 @@ def test_apply_installs_the_pinned_fork_and_the_default_roles(
     assert (home / ".local" / "lib" / "herdr" / "herdr").is_file()
     assert not (home / ".local" / "bin" / "ttyd").exists()
     assert (home / "Documents" / "zzangdori" / "AGENTS.md").is_file()
-    assert (home / "Documents" / "yoodori" / "avatar.md").is_file()
+    assert not (home / "Documents" / "yoodori").exists()
     assert not (home / "Documents" / "okdori").exists()
     assert "DORI-INSTALLED" in capsys.readouterr().out
 
