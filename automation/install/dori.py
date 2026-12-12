@@ -82,14 +82,20 @@ def load_roles(root: Path = REPO_ROOT) -> tuple[Role, ...]:
     )
 
 
-def select_roles(roles: Sequence[Role], chosen: Sequence[str]) -> tuple[Role, ...]:
+def select_roles(roles: Sequence[Role], chosen: Sequence[str], workroot: Path | None = None) -> tuple[Role, ...]:
+    """Defaults, the named roles, and every role already installed under workroot (its AGENTS.md exists).
+
+    An earlier install keeps its roles on a re-run or update without naming them again: a node installed with the
+    secretary still renders the lead's delegating section and the other Doris still name the secretary.
+    """
     known = {role.key for role in roles}
     unknown = [key for key in chosen if key not in known]
     if unknown:
         raise DoriInstallError(
             f"DORI-UNKNOWN-ROLE: {', '.join(unknown)}; known: {', '.join(r.key for r in roles)}"
         )
-    return tuple(role for role in roles if role.default or role.key in chosen)
+    installed = {role.key for role in roles if workroot is not None and (workroot / role.dir / "AGENTS.md").is_file()}
+    return tuple(role for role in roles if role.default or role.key in chosen or role.key in installed)
 
 
 def render(template: str, values: Mapping[str, str]) -> str:
@@ -278,7 +284,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         tools = dori_herdr.load_tools(REPO_ROOT)
         options = Options(args.src, args.skills, args.workroot, home,
                           _validate_owner_call(args.owner_call), args.backend, tuple(args.role), args.dry_run)
-        roles = select_roles(load_roles(), options.roles)
+        roles = select_roles(load_roles(), options.roles, options.workroot)
         files = role_files(roles, options)
     except (PinError, DoriInstallError) as error:
         print(error)

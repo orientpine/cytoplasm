@@ -429,7 +429,7 @@ python3 -m automation.install.dori --role okdori --role moodori --owner-call 형
 | `dori-cli` | 포크 `scripts` 에서 `bun install`·`bun link` — `dori` 명령이 생긴다. bun 이 포크 `package.json` 의 `engines.bun`(지금 1.4.2 이상)보다 낮으면 먼저 `bun upgrade` 를 한 번 돌리고(`DORI-BUN-OLD`→`DORI-BUN-UPGRADED`), 그래도 낮으면 `DORI-BUN-TOO-OLD`(exit 4)로 멈춘다 |
 | `dori-config` | `~/.dori/config.json` 이 없을 때만 포크 예시를 복사한다(기본 `--backend herdr`, aoe/tmux 로 쓰려면 `--backend aoe`) |
 | `dori-env` | `~/.dori/dori.env` 가 없을 때만 포크 `setups/discord-aoe/dori.env.example` 를 0600 으로 복사한다. herdr 에서는 aoe 전용 `DORI_LEAD_*` 줄을 주석으로 둔다. 있으면 그대로(`DORI-ENV ... kept`) |
-| `dori-role-<역할>` | `~/Documents/<도리>/AGENTS.md`·`avatar.md` 를 `dori/roles/` 템플릿에서 쓴다. 기본은 리드(`zzangdori`) 하나이고, 비서 일(메일·일정·할 일·문서·기억·회의록) 규칙도 리드 지침에 들어간다. `--role yoodori`(비서를 따로 두면 그 규칙이 유도리 지침으로 가고 리드는 넘긴다)·`--role okdori`(카톡)·`--role moodori`(회사 업무·긴 문서, 안 고르면 긴 문서는 비서 일을 맡은 도리)·`--role gongdori`(연구) 는 선택. 이미 있으면 덮지 않고 다르면 차이만 보인다(`DORI-ROLE-KEEP`) |
+| `dori-role-<역할>` | `~/Documents/<도리>/AGENTS.md`·`avatar.md` 를 `dori/roles/` 템플릿에서 쓴다. 기본은 리드(`zzangdori`) 하나이고, 비서 일(메일·일정·할 일·문서·기억·회의록) 규칙도 리드 지침에 들어간다. `--role yoodori`(비서를 따로 두면 그 규칙이 유도리 지침으로 가고 리드는 넘긴다)·`--role okdori`(카톡)·`--role moodori`(회사 업무·긴 문서, 안 고르면 긴 문서는 비서 일을 맡은 도리)·`--role gongdori`(연구) 는 선택. 이미 `AGENTS.md` 가 있는 역할은 다시 돌릴 때(`--update` 포함) 이름을 주지 않아도 고른 것으로 친다. 이미 있으면 덮지 않고 다르면 차이만 보인다(`DORI-ROLE-KEEP`) |
 
 기본 `--backend herdr` 는 위 단계 뒤에 herdr 도리까지 깐다. 받는 바이너리와 sha256 은 `dori/herdr.toml` 한 곳이
 정하고, sha256 이 다르면 아무것도 바꾸지 않고 멈춘다(`DORI-HERDR-SHA-MISMATCH`, exit 5). root 는 필요 없다.

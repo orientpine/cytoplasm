@@ -122,9 +122,9 @@ def test_every_role_renders_completely_and_carries_no_personal_value(home: Path)
             assert "형" in entry.content and entry.role.name in entry.content
 
 
-def _rendered(home: Path, *chosen: str) -> dict[str, str]:
-    options = dori.Options(home / ".dori" / "src", home / "s", home / "Documents", home, "형", "aoe", chosen, True)
-    files = dori.role_files(dori.select_roles(dori.load_roles(), options.roles), options)
+def _rendered(home: Path, *chosen: str, owner: str = "형") -> dict[str, str]:
+    options = dori.Options(home / ".dori" / "src", home / "s", home / "Documents", home, owner, "aoe", chosen, True)
+    files = dori.role_files(dori.select_roles(dori.load_roles(), options.roles, options.workroot), options)
     return {e.path.relative_to(home / "Documents").as_posix(): e.content for e in files}
 
 
@@ -153,6 +153,26 @@ def test_without_the_secretary_the_other_doris_hand_its_work_to_the_lead(home: P
 
     for name in ("moodori/AGENTS.md", "gongdori/AGENTS.md"):
         assert "짱도리" in files[name] and "유도리" not in files[name], name
+
+
+def test_the_lead_calls_the_owner_by_the_chosen_word_in_every_secretary_line(home: Path) -> None:
+    lead = _rendered(home, owner="소유자")["zzangdori/AGENTS.md"]
+
+    assert not [word for word in ("형 메시지", "형 글", "형에게") if word in lead]
+
+
+def test_an_installed_secretary_stays_chosen_on_a_rerun(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for path, content in _rendered(home, "yoodori").items():
+        target = home / "Documents" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _ = target.write_text(content, encoding="utf-8")
+
+    assert _run(home, "--dry-run", "--owner-call", "형", "--role", "moodori") == 0
+
+    out = capsys.readouterr().out
+    assert "역할: lead(짱돌), yoodori(유돌), moodori(무돌)" in out.splitlines()
+    assert "DORI-ROLE-KEEP" not in out
+    assert "유도리" in _rendered(home, "moodori")["moodori/AGENTS.md"]
 
 
 def test_the_five_avatars_share_one_family_header() -> None:
