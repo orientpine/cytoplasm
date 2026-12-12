@@ -7,12 +7,14 @@ cytoplasm 은 그대로 제품 저장소이고, 이 폴더가 그 위에 **도�
 | 층 | 어디 | 담는 것 |
 |---|---|---|
 | 범용 도리 | 포크 저장소 | lane·질문 카드·스레드·5분 완료 확인 같은 공통 동작 |
-| 기본 도리 구성 | 이 폴더(공개) | 포크 고정 커밋, 역할 템플릿, 아바타 |
+| 기본 도리 구성 | 이 폴더(공개) | 도리 고정 커밋 두 줄(core·extras), 역할 템플릿, 아바타 |
 | 설치별 설정 | 각 설치의 `~/.dori/`·작업 폴더 | 봇 토큰·채널·소유자 id, 소유자가 고쳐 쓴 지침 |
 
 ## 무엇이 있나
 
-- `pin.toml` — 포크 URL 과 고정 커밋(40자 SHA). 설치기는 이 커밋만 받고 `git rev-parse HEAD`
+- `pin.toml` — 두 층의 URL 과 고정 커밋(40자 SHA): `[core]` 원본 sisyphuslabs/dori-superagent(`~/.dori/core`,
+  `bun install` 만)과 `[extras]` 우리 덧층 orientpine/dori-extras(`~/.dori/extras`, 스킬·`dori` 명령·예시 설정·herdr 유닛,
+  예전 포크 자리 — 코어 명령은 그 `dori` 가 core 로 넘긴다). 설치기는 각 층의 이 커밋만 받고 `git rev-parse HEAD`
   가 같은지 확인한다. 서명 릴리스 태그가 이 파일까지 덮으므로 서명되지 않은 도리 코드가 설치되는
   길이 없다. 배포 영수증(`/srv/autophagy-private/deploy-all/receipt.json`)의 `dori_pin` 이 이 값을
   그대로 말한다.
@@ -43,8 +45,9 @@ python3 -m automation.install.dori --role okdori --owner-call 형
 
 ## 고정 커밋 올리기
 
-포크 main 을 자동으로 따라가지 않는다. 올릴 때는 `pin.toml` 의 `commit` 을 바꾸는 PR 하나를
-만들고, 릴리스 노트에 "도리 포크 <짧은 SHA>: 바뀐 것" 을 적는다.
+어느 층의 main 도 자동으로 따라가지 않는다. 올릴 때는 `pin.toml` 의 `[core]`·`[extras]` `commit` 을 바꾸는
+PR 하나를 만들고, 릴리스 노트에 "도리 원본 <짧은 SHA>·덧층 <짧은 SHA>: 바뀐 것" 을 적는다. core 는 그때 최신
+main 중 extras 와 함께 점검이 통과한 커밋으로 올린다.
 
 ## 소유자 결정
 

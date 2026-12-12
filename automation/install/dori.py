@@ -1,14 +1,16 @@
-"""도리 프로필 설치 — 고정된 도리 포크와 기본 도리 구성(비서 일까지 맡는 리드 하나, 선택 역할)을 깐다.
+"""도리 프로필 설치 — 고정된 도리 두 층(원본 core + 우리 extras)과 기본 도리 구성(비서 일까지 맡는 리드 하나, 선택 역할)을 깐다.
 
 Hermes 경로(`python3 -m automation.install`)와 따로 선다: root·업데이트 신뢰키가 필요 없고 노드의
-서비스 계정을 만들지 않는다. `dori/pin.toml` 의 커밋으로 포크를 받아 SHA 를 확인하고, 포크 스킬을
-링크하고, `dori` CLI 를 `bun link` 하고, 포크의 예시 설정을 한 번만 복사하고, `dori/roles/` 템플릿을
-작업 폴더에 렌더한다. 기본 backend herdr 는 그 뒤 `dori_herdr` 로 herdr·서버·`dori serve` 사용자 유닛을 깔고
-리드를 herdr pane 에 띄운다. bun 이 포크 `package.json` 의 `engines.bun` 보다 낮으면 `bun upgrade` 한 번 뒤 다시 본다. `--backend aoe` 는 예전처럼 aoe 예시 설정만 복사한다.
+서비스 계정을 만들지 않는다. `dori/pin.toml` 의 두 커밋으로 원본 core(`--core`, 기본 `~/.dori/core`)와
+덧층 extras(`--src`, 기본 `~/.dori/extras`)를 각각 받아 SHA 를 확인하고, core 에서는 `bun install` 만 한다.
+extras 는 예전 포크 자리다: 스킬을 링크하고, `dori` CLI 를 `bun link` 하고(코어 명령은 그 CLI 가 core 로 넘긴다),
+예시 설정을 한 번만 복사하고, `dori/roles/` 템플릿을 작업 폴더에 렌더한다. 기본 backend herdr 는 그 뒤
+`dori_herdr` 로 herdr·서버·`dori serve` 사용자 유닛을 깔고 리드를 herdr pane 에 띄운다. bun 이 core·extras
+`package.json` 의 `engines.bun` 보다 낮으면 `bun upgrade` 한 번 뒤 다시 본다. `--backend aoe` 는 예전처럼 aoe 예시 설정만 복사한다.
 
 이미 있는 파일은 덮지 않는다. 같으면 넘어가고, 다르면 차이만 보여 주고 그대로 둔다 — 소유자가
-고쳐 쓴 지침이 재설치로 사라지면 안 된다. 이미 있는 포크 체크아웃이 고정 커밋이 아니면 아무것도
-설치하지 않고 멈춘다(`DORI-PIN-SRC-DIFFERS`).
+고쳐 쓴 지침이 재설치로 사라지면 안 된다. 이미 있는 core 나 extras 체크아웃이 고정 커밋이 아니면
+아무것도 설치하지 않고 멈춘다(`DORI-PIN-SRC-DIFFERS`). 예전 포크 체크아웃(`~/.dori/src`)은 건드리지 않는다.
 """
 from __future__ import annotations
 
@@ -117,6 +119,7 @@ def _validate_owner_call(value: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Options:
     src: Path
+    core: Path
     skills: Path
     workroot: Path
     home: Path
@@ -129,7 +132,8 @@ class Options:
 def _secretary_values(roles: Sequence[Role], options: Options, root: Path) -> dict[str, str]:
     lead = next(role for role in roles if role.key == "lead")
     secretary = next((role for role in roles if role.key == "yoodori"), lead)
-    shared = {"OWNER_CALL": options.owner_call, "DORI_SRC": str(options.src), "SECRETARY_KO": secretary.ko}
+    shared = {"OWNER_CALL": options.owner_call, "DORI_SRC": str(options.src), "DORI_CORE": str(options.core),
+              "SECRETARY_KO": secretary.ko}
     # each piece fills one placeholder line, so its own closing newline is dropped
     rules = render((root / ROLES_RELPATH / SECRETARY_RULES_NAME).read_text(encoding="utf-8"), shared).rstrip("\n")
     duty = (root / ROLES_RELPATH / lead.key / LEAD_DUTY_NAMES[secretary is not lead]).read_text(encoding="utf-8")
@@ -189,7 +193,7 @@ def _link_skill(link: Path, target: Path) -> None:
 
 
 def env_template(example: str, backend: str) -> str:
-    """The fork's dori.env example; a herdr Dori has no aoe session, so its DORI_LEAD_* lines stay commented out."""
+    """The extras' dori.env example; a herdr Dori has no aoe session, so its DORI_LEAD_* lines stay commented out."""
     if backend != "herdr":
         return example
     return "".join(f"# (herdr: not used) {line}" if line.startswith("DORI_LEAD_") else line
@@ -210,7 +214,7 @@ def _version(text: str) -> tuple[int, int, int] | None:
 
 
 def bun_floor(scripts: Path) -> tuple[int, int, int] | None:
-    """The lowest bun the pinned fork's CLI declares (`engines.bun`, e.g. ">=1.4.2"); None when it declares none."""
+    """The lowest bun a pinned checkout declares (`engines.bun`, e.g. ">=1.4.2"); None when it declares none."""
     engines = json.loads((scripts / "package.json").read_text(encoding="utf-8")).get("engines", {})
     return _version(str(engines.get("bun", "")))
 
@@ -224,13 +228,13 @@ def ensure_bun(scripts: Path, runner: Runner, capture: dori_herdr.Capture) -> bo
     have = _version(capture(("bun", "--version"))[1])
     if have is not None and have >= floor:
         return True
-    print(f"DORI-BUN-OLD bun {'.'.join(map(str, have)) if have else '?'} < {want} (포크 바닥판) — bun upgrade")
+    print(f"DORI-BUN-OLD bun {'.'.join(map(str, have)) if have else '?'} < {want} (core·extras 바닥판) — bun upgrade")
     _ = runner(("bun", "upgrade"), scripts)
     have = _version(capture(("bun", "--version"))[1])
     if have is not None and have >= floor:
         print(f"DORI-BUN-UPGRADED bun {'.'.join(map(str, have))}")
         return True
-    print(f"DORI-BUN-TOO-OLD: 포크는 bun {want} 이상이 필요하다 — `bun upgrade` 를 직접 돌린 뒤 같은 명령을 다시 실행한다")
+    print(f"DORI-BUN-TOO-OLD: 도리는 bun {want} 이상이 필요하다 — `bun upgrade` 를 직접 돌린 뒤 같은 명령을 다시 실행한다")
     return False
 
 
@@ -243,7 +247,7 @@ def _default_runner(argv: tuple[str, ...], cwd: Path) -> int:
         return 127 if isinstance(error, FileNotFoundError) else 126
 
 
-def _fork_state(pin: DoriPin, src: Path, update: bool = False) -> tuple[str, str]:
+def _layer_state(pin: DoriPin, src: Path, update: bool = False) -> tuple[str, str]:
     if not src.exists():
         return "fetch", f"{src} 에 {pin.commit[:12]} 을 받고 SHA 를 확인한다"
     head = checkout_head(src)
@@ -255,6 +259,23 @@ def _fork_state(pin: DoriPin, src: Path, update: bool = False) -> tuple[str, str
         f"DORI-PIN-SRC-DIFFERS: {src} is at {head or 'no git checkout'}, pin is {pin.commit} "
         "— leaving it alone; move it aside or pass --src <빈 경로>"
     )
+
+
+def _place_layers(layers: Sequence[tuple[str, DoriPin, Path]], states: Mapping[str, tuple[str, str]]) -> int:
+    """Fetches or moves each layer to its pinned commit; a layer already on it stays. 0, or 3 on the first failure."""
+    for name, layer, dest in layers:
+        action = states[name][0]
+        try:
+            if action == "fetch":
+                fetch_at(layer, dest)
+                print(f"DORI-PIN-OK {name} {dest} {layer.commit}")
+            elif action == "move":
+                old = move_to(layer, dest)
+                print(f"DORI-PIN-MOVED {name} {dest} {old[:12]} -> {layer.commit}")
+        except PinError as error:
+            print(error)
+            return 3
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
@@ -274,15 +295,16 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
     _ = parser.add_argument("--backend", choices=sorted(_CONFIG_EXAMPLES), default="herdr",
                             help="herdr(기본: herdr·서버·dori serve 까지 깔고 리드를 herdr pane 에) 또는 aoe(aoe/tmux, 예시 설정만)")
     _ = parser.add_argument("--update", action="store_true",
-                            help="이미 받은 포크(설치기가 받은 깨끗한 체크아웃)를 새 고정 커밋으로 옮긴다")
-    _ = parser.add_argument("--src", type=Path, default=home / ".dori" / "src")
+                            help="이미 받은 core·extras(설치기가 받은 깨끗한 체크아웃)를 새 고정 커밋으로 옮긴다")
+    _ = parser.add_argument("--src", type=Path, default=home / ".dori" / "extras", help="extras(우리 덟층) 체크아웃")
+    _ = parser.add_argument("--core", type=Path, default=home / ".dori" / "core", help="core(원본 dori-superagent) 체크아웃")
     _ = parser.add_argument("--skills", type=Path, default=home / ".agents" / "skills")
     _ = parser.add_argument("--workroot", type=Path, default=home / "Documents")
     args = parser.parse_args(argv)
     try:
         pin = load_pin()
         tools = dori_herdr.load_tools(REPO_ROOT)
-        options = Options(args.src, args.skills, args.workroot, home,
+        options = Options(args.src, args.core, args.skills, args.workroot, home,
                           _validate_owner_call(args.owner_call), args.backend, tuple(args.role), args.dry_run)
         roles = select_roles(load_roles(), options.roles, options.workroot)
         files = role_files(roles, options)
@@ -290,22 +312,25 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         print(error)
         return 2
 
-    print(f"DORI-PIN repo={pin.repo} commit={pin.commit}")
+    for name, layer in (("core", pin.core), ("extras", pin.extras)):
+        print(f"DORI-PIN {name} repo={layer.repo} commit={layer.commit}")
     print(f"역할: {', '.join(f'{r.key}({r.nick})' for r in roles)}")
     _find_bun(home, which)
     missing = [tool for tool in ("git", "bun") if which(tool) is None]
     for tool in ("git", "bun"):
         print(f"  [{'필요' if tool in missing else '통과'}] {tool}")
-    fork_action, fork_detail = _fork_state(pin, options.src, args.update)
+    layers = (("core", pin.core, options.core), ("extras", pin.extras, options.src))
+    states = {name: _layer_state(layer, dest, args.update) for name, layer, dest in layers}
     config = options.home / ".dori" / "config.json"
     env_file = options.home / ".dori" / "dori.env"
     link = options.skills / "dori-mode"
     steps = [
-        ("dori-fork", fork_detail),
+        ("dori-core", states["core"][1]),
+        ("dori-extras", states["extras"][1]),
         ("dori-skill-link", f"{link} -> {options.src / 'skills' / 'dori-mode'}"),
-        ("dori-cli", f"bun install && bun link ({options.src / 'skills' / 'dori-mode' / 'scripts'}) — bun 이 포크 engines.bun 보다 낮으면 먼저 bun upgrade"),
-        ("dori-config", f"{config} {'유지(이미 있음)' if config.exists() else '포크 예시 복사 ' + _CONFIG_EXAMPLES[options.backend]}"),
-        ("dori-env", f"{env_file} {'유지(이미 있음)' if env_file.exists() else '포크 예시 복사(0600) — ' + _ENV_KEYS + ' 네 줄만 채우면 된다'}"),
+        ("dori-cli", f"bun install ({options.core}), bun install && bun link ({options.src / 'skills' / 'dori-mode' / 'scripts'}) — bun 이 engines.bun 보다 낮으면 먼저 bun upgrade"),
+        ("dori-config", f"{config} {'유지(이미 있음)' if config.exists() else 'extras 예시 복사 ' + _CONFIG_EXAMPLES[options.backend]}"),
+        ("dori-env", f"{env_file} {'유지(이미 있음)' if env_file.exists() else 'extras 예시 복사(0600) — ' + _ENV_KEYS + ' 네 줄만 채우면 된다'}"),
         *((f"dori-role-{e.role.key}", f"{e.path} {({'new': '새로 씀', 'same': '같음 — 넘어감', 'differs': '다름 — 그대로 두고 차이만 보임'})[e.state]}") for e in files),
     ]
     layout = dori_herdr.Layout(options.home, options.src)
@@ -319,8 +344,10 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
             print(f"DORI-ROLE-KEEP {entry.path}")
             print(_diff(entry), end="")
 
-    if fork_action == "block":
-        print(fork_detail)
+    blocked = [detail for action, detail in states.values() if action == "block"]
+    if blocked:
+        for detail in blocked:
+            print(detail)
         return 2
     if options.dry_run:
         print("DORI-PLAN-OK — 계획 확인만 했다. 쓰기·네트워크 없음")
@@ -332,28 +359,18 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         print("  (한 줄 설치 install.sh·install.ps1 은 이것까지 깐다 — README 「빠른 시작」)")
         return 2
 
-    if fork_action == "fetch":
-        try:
-            fetch_at(pin, options.src)
-        except PinError as error:
-            print(error)
-            return 3
-        print(f"DORI-PIN-OK {options.src} {pin.commit}")
-    elif fork_action == "move":
-        try:
-            old = move_to(pin, options.src)
-        except PinError as error:
-            print(error)
-            return 3
-        print(f"DORI-PIN-MOVED {options.src} {old[:12]} -> {pin.commit}")
+    if (code := _place_layers(layers, states)) != 0:
+        return code
     link.parent.mkdir(parents=True, exist_ok=True)
     _link_skill(link, options.src / "skills" / "dori-mode")
     scripts = options.src / "skills" / "dori-mode" / "scripts"
-    if not ensure_bun(scripts, runner, capture):
+    # the core's own floor first (upstream asks for a newer bun than our layer did), then the extras CLI's
+    if not (ensure_bun(options.core, runner, capture) and ensure_bun(scripts, runner, capture)):
         return 4
-    for command in (("bun", "install", "--silent"), ("bun", "link", "--silent")):
-        if runner(command, scripts) != 0:
-            print(f"DORI-CLI-FAIL: {' '.join(command)} in {scripts}")
+    for command, cwd in ((("bun", "install", "--silent"), options.core),
+                         (("bun", "install", "--silent"), scripts), (("bun", "link", "--silent"), scripts)):
+        if runner(command, cwd) != 0:
+            print(f"DORI-CLI-FAIL: {' '.join(command)} in {cwd}")
             return 4
     if not config.exists():
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -382,7 +399,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         )
         if code != 0:
             return code
-    print(f"DORI-INSTALLED pin={pin.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend}")
+    print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend}")
     if options.backend == "herdr" and layout.windows:
         print(f"다음: {env_file} 의 {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾸고, `herdr` 를 열어 리드 탭에서 /login 으로 모델에 로그인한 뒤 \"Dori mode\" 라고 한다."
               f" 도리 상시 루프는 작업 스케줄러 '{dori_herdr.SERVE_TASK}' 가 로그온마다 켭니다(토큰을 넣으면 다음 재시도 때 연결).")

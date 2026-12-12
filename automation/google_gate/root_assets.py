@@ -25,7 +25,8 @@ def command(argv: tuple[str, ...]) -> bytes:
 
 
 def pinned_assets(checkout: Path, destination: Path) -> None:
-    pin = load_pin()
+    # the gate's files are in the extras layer (skills/dori-mode/setups/egress-gate), as they were in the fork
+    pin = load_pin().extras
     head = command(("git", "-C", str(checkout), "rev-parse", "HEAD")).decode().strip()
     if head != pin.commit:
         raise GateError("fork-pin-mismatch")

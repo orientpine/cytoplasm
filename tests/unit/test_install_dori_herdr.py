@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from automation.dori_pin import DoriPin
+from automation.dori_pin import DoriPin, DoriPins
 from automation.install import dori, dori_herdr
 
 _GIT_ENV = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
@@ -38,7 +38,7 @@ _OLD_WEB = {
 }
 
 
-def _fork(tmp_path: Path) -> DoriPin:
+def _fork(tmp_path: Path) -> DoriPins:
     origin = tmp_path / "fork"
     skill = origin / "skills" / "dori-mode"
     files = {
@@ -57,6 +57,18 @@ def _fork(tmp_path: Path) -> DoriPin:
     _ = subprocess.run(("git", "init", "--quiet", "-b", "main", str(origin)), check=True)
     _ = subprocess.run(("git", "-C", str(origin), "add", "."), check=True)
     _ = subprocess.run(("git", *_GIT_ENV, "-C", str(origin), "commit", "--quiet", "-m", "fork"), check=True)
+    sha = subprocess.run(("git", "-C", str(origin), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
+    return DoriPins(_core(tmp_path), DoriPin(str(origin), sha))
+
+
+def _core(tmp_path: Path) -> DoriPin:
+    # the upstream core: package.json at the root, where the installer runs bun install only
+    origin = tmp_path / "core"
+    origin.mkdir()
+    _ = (origin / "package.json").write_text("{}\n", encoding="utf-8")
+    _ = subprocess.run(("git", "init", "--quiet", "-b", "main", str(origin)), check=True)
+    _ = subprocess.run(("git", "-C", str(origin), "add", "."), check=True)
+    _ = subprocess.run(("git", *_GIT_ENV, "-C", str(origin), "commit", "--quiet", "-m", "core"), check=True)
     sha = subprocess.run(("git", "-C", str(origin), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
     return DoriPin(str(origin), sha)
 
@@ -114,7 +126,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _install(home: Path, world: _World, *extra: str, which: dict[str, str] | None = None) -> int:
     found = which if which is not None else {"git": "/usr/bin/git", "bun": "/usr/bin/bun", "omo": "/usr/bin/omo"}
     return dori.main(
-        ("--src", str(home / ".dori" / "src"), "--skills", str(home / ".agents" / "skills"),
+        ("--src", str(home / ".dori" / "extras"), "--core", str(home / ".dori" / "core"), "--skills", str(home / ".agents" / "skills"),
          "--workroot", str(home / "Documents"), *extra),
         runner=lambda _argv, _cwd: 0, which=found.get, capture=world.capture, fetch=world.fetch, sleep=lambda _s: None,
     )
@@ -130,7 +142,7 @@ def test_a_fresh_install_gets_herdr_the_server_dori_serve_and_the_lead_in_a_herd
     out = capsys.readouterr().out
     herdr = home / ".local" / "lib" / "herdr" / "herdr"
     assert herdr.read_bytes() == _HERDR and stat.S_IMODE(herdr.stat().st_mode) == 0o755
-    assert (home / ".local" / "bin" / "herdr").resolve() == (home / ".dori/src/skills/dori-mode/setups/discord-aoe/herdr-guard").resolve()
+    assert (home / ".local" / "bin" / "herdr").resolve() == (home / ".dori/extras/skills/dori-mode/setups/discord-aoe/herdr-guard").resolve()
     assert not (home / ".local" / "bin" / "ttyd").exists()
     assert (home / ".config" / "herdr" / "config.toml").read_text(encoding="utf-8") == "onboarding = false\n"
     units = home / ".config" / "systemd" / "user"
