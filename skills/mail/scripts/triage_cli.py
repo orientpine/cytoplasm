@@ -415,7 +415,9 @@ def _deliver_reminder(channel_id: str, content: str) -> None:
 
 def _owner_channel() -> str | None:
     """The owner notice channel, resolved once per watch tick by the one owner-notice resolver."""
-    triage_approval._repo_module("approval_reminder")  # puts the repo root on sys.path
+    reminder = triage_approval._repo_module("approval_reminder")  # also puts the repo root on sys.path
+    if not getattr(reminder, "ACCEPTS_OWNER_PING", False):
+        return None
     from automation.owner_notice import owner_notice_channel
 
     return owner_notice_channel() or None
@@ -587,9 +589,9 @@ def cmd_watch(_args: argparse.Namespace) -> int:
     reminders = []
     pending_drafts = []
     failed_reminders = set()
-    batch = _REMINDER_BATCH.set(reminders)
     owner_channel = _OWNER_CHANNEL.set(
         _owner_channel() if getattr(_args, "reminder_config", None) is not None else None)
+    batch = _REMINDER_BATCH.set(reminders)
     try:
         for draft in triage_gate.list_drafts():
             if draft.get("status") != "pending":

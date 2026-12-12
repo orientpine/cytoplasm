@@ -178,6 +178,44 @@ def test_a_card_without_a_link_leaves_no_line_in_the_owner_channel(tmp_path: Pat
     assert posts == [(THREAD, f"<@{OWNER}> ⏰ 승인 대기 1시간")]
 
 
+@pytest.mark.parametrize("runtime_takes_owner", [True, False])
+def test_the_mail_watch_tick_hands_the_owner_channel_to_every_reminder(
+    monkeypatch: pytest.MonkeyPatch, runtime_takes_owner: bool,
+) -> None:
+    # Given: a real mail watch tick over one pending fake card; the owner notice channel is
+    # configured, and the runtime either takes the owner fields or is an older release.
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "skills" / "mail" / "scripts"))
+    import triage_cli
+
+    monkeypatch.setenv("OWNER_NOTICE_CHANNEL_ID", OWNER_CHANNEL)
+    monkeypatch.setattr(triage_cli.triage_mode, "effective_mode", lambda: "full-go")
+    monkeypatch.setattr(triage_cli, "_digest_reactions", lambda: None)
+    monkeypatch.setattr(triage_cli.triage_confirm, "owner_id", lambda: OWNER)
+    monkeypatch.setattr(triage_cli.triage_gate, "list_drafts",
+                        lambda: [{"id": "d-1", "status": "pending", "message_id": CARD}])
+    monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
+    seen: list[str | None] = []
+    monkeypatch.setattr(triage_cli, "_remind_pending",
+                        lambda _draft, _config: seen.append(triage_cli._OWNER_CHANNEL.get()))
+    runtime = SimpleNamespace(dispatch_owner_approval_reminders=lambda calls, on_error: None)
+    if runtime_takes_owner:
+        runtime.ACCEPTS_OWNER_PING = True
+    monkeypatch.setattr(triage_cli.triage_approval, "_repo_module", lambda _name: runtime)
+
+    def no_decision(_draft: dict) -> str:
+        raise triage_cli.triage_gate.GateError("no decision", 1)
+
+    monkeypatch.setattr(triage_cli.triage_confirm, "resolve_reaction", no_decision)
+    # When: the tick runs with reminders configured, as the production entry point does.
+    triage_cli.cmd_watch(SimpleNamespace(reminder_config=object()))
+    # Then: the card's reminder sees the owner channel only when the runtime takes it,
+    # and the tick leaves no per-tick value behind.
+    assert seen == [OWNER_CHANNEL if runtime_takes_owner else None]
+    assert triage_cli._OWNER_CHANNEL.get() is None
+
+
 @pytest.mark.parametrize("watcher", ["calendar", "todo"])
 def test_calendar_and_todo_watchers_call_the_owner(
     watcher: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,

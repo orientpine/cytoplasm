@@ -276,10 +276,13 @@ def main() -> int:
         config = _repo_module(
             "approval_reminder_config"
         ).load_approval_reminder_config()
-        from automation.owner_notice import owner_notice_channel  # repo root is on sys.path
+        owner_channel = None
+        if getattr(_repo_module("approval_reminder"), "ACCEPTS_OWNER_PING", False):
+            from automation.owner_notice import owner_notice_channel  # repo root is on sys.path
 
+            owner_channel = owner_notice_channel() or None
         run_once(
-            owner_channel_id=owner_notice_channel() or None,
+            owner_channel_id=owner_channel,
             store=TodoApprovalStore(root),
             owner_id=owner_id,
             transport=transport,
