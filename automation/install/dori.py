@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -282,22 +283,58 @@ def telemetry_off(home: Path, system: str, capture: dori_herdr.Capture) -> tuple
     return f"DORI-TELEMETRY-OFF {conf} {state}, user manager {pairs}", True
 
 
-def fork_units(home: Path) -> list[str]:
-    """User units that still run the former fork's checkout (~/.dori/src), by their text or a link into it: an update
-    moves the dori command and the skill to the extras, but a unit copied or linked from the fork is the owner's to relink."""
+# the per-loop units of a fork-era node: restarted once re-pointed, so the loops run the extras' code at once
+FORK_LOOP_UNITS: Final = ("dori-lanes.service", "dori-inbound.service", "dori-session-watch.service")
+FORK_UNIT_PATH = re.compile(r"(?:%h|~|\$HOME)/\.dori/src/")
+
+
+def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp: str) -> tuple[list[str], list[str]]:
+    """Re-points user units that still run the former fork (~/.dori/src) at the same file under the extras: a link
+    (also in *.wants) is linked again, a unit's own text gets its fork paths rewritten (kept as .bak-dori-extras-<stamp>)
+    only when every rewritten path exists in the extras. Then daemon-reload, and the fork-era loops that were running
+    restart; a lead or doriface unit takes it at its next start. Returns the lines to print and the units left as they were."""
     units = home / ".config" / "systemd" / "user"
-    stale = []
-    for unit in sorted(units.glob("*")) if units.is_dir() else []:
+    fork = home / ".dori" / "src"
+    lines: list[str] = []
+    left: list[str] = []
+    moved: set[str] = set()
+    if not units.is_dir():
+        return lines, left
+    for unit in sorted([*units.glob("*"), *units.glob("*.wants/*")]):
         if ".bak" in unit.name or not unit.name.endswith((".service", ".timer", ".path")):
             continue
-        target = os.readlink(unit) if unit.is_symlink() else ""
-        try:
-            text = unit.read_text(encoding="utf-8")
-        except OSError:
-            text = ""
-        if "/.dori/src/" in target or ".dori/src/" in text:
-            stale.append(unit.name)
-    return stale
+        if unit.is_symlink():
+            target = Path(os.readlink(unit))
+            if not target.is_relative_to(fork):
+                continue
+            new = src / target.relative_to(fork)
+            if not new.is_file():
+                left.append(unit.name)
+                continue
+            unit.unlink()
+            unit.symlink_to(new)
+            lines.append(f"DORI-FORK-UNIT-MOVED {unit.relative_to(units)} -> {new}")
+            moved.add(unit.name)
+            continue
+        text = unit.read_text(encoding="utf-8")
+        if not FORK_UNIT_PATH.search(text) and str(fork) + "/" not in text:
+            continue
+        rewritten = FORK_UNIT_PATH.sub(f"{src}/", text).replace(f"{fork}/", f"{src}/")
+        wanted = [src / m.group(1) for m in re.finditer(re.escape(f"{src}/") + r"([^\s'\";]+)", rewritten)]
+        if not all(path.exists() for path in wanted):
+            left.append(unit.name)
+            continue
+        _ = shutil.copy2(unit, unit.with_name(f"{unit.name}.bak-dori-extras-{stamp}"))
+        _ = unit.write_text(rewritten, encoding="utf-8")
+        lines.append(f"DORI-FORK-UNIT-MOVED {unit.name} (its text, kept as {unit.name}.bak-dori-extras-{stamp})")
+        moved.add(unit.name)
+    if moved:
+        _ = dori_herdr._systemctl(capture, "daemon-reload")
+        for name in FORK_LOOP_UNITS:
+            if name in moved and dori_herdr._systemctl(capture, "is-active", "--quiet", name)[0] == 0:
+                code, _out = dori_herdr._systemctl(capture, "restart", name)
+                lines.append(f"DORI-FORK-UNIT-RESTARTED {name}" if code == 0 else f"DORI-FORK-UNIT-RESTART-FAIL {name}")
+    return lines, sorted(set(left))
 
 
 def _default_runner(argv: tuple[str, ...], cwd: Path) -> int:
@@ -478,8 +515,11 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         )
         if code != 0:
             return code
-    for name in fork_units(options.home):
-        print(f"DORI-FORK-UNIT-STALE {name}: still runs the former fork (~/.dori/src) — relink it to the same file under {options.src}")
+    unit_lines, stale = repoint_fork_units(options.home, options.src, capture, datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    for line in unit_lines:
+        print(line)
+    for name in stale:
+        print(f"DORI-FORK-UNIT-STALE {name}: still runs the former fork (~/.dori/src) and its file is not in {options.src} — not done")
     print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend} telemetry={'off' if telemetry_held else 'FAILED'}")
     if options.backend == "herdr" and layout.windows:
         print(f"다음: {env_file} 의 {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾸고, `herdr` 를 열어 리드 탭에서 /login 으로 모델에 로그인한 뒤 \"Dori mode\" 라고 한다."
@@ -494,7 +534,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
               " 디스코드에 답한다(재부팅하면 두 탭 모두 다시 켠다).")
     else:
         print("다음: ~/.dori/dori.env 에 봇 토큰·채널·소유자 id 를 넣고(0600), 리드 작업 폴더에서 에이전트를 열어 \"Dori mode\" 라고 한다.")
-    return 0
+    return 7 if stale else 0
 
 
 if __name__ == "__main__":
