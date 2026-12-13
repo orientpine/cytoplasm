@@ -39,7 +39,8 @@ python3 -m automation.install.dori --role okdori --owner-call 형
 ```
 
 이미 있는 파일은 덮지 않는다. 같으면 넘어가고, 다르면 차이만 보여 주고 그대로 둔다. 이미 있는
-`~/.dori/src` 가 고정 커밋이 아니면 아무것도 설치하지 않는다. 자세한 것은
+`~/.dori/core`·`~/.dori/extras` 중 하나라도 고정 커밋이 아니면 아무것도 설치하지 않는다(`--update` 는 설치기가 받은
+깨끗한 체크아웃만 옮긴다). 예전 포크 체크아웃 `~/.dori/src` 는 건드리지 않는다. 자세한 것은
 [설치 가이드 「도리 프로필」](../docs/guide/install.md#도리-프로필)과
 [기능 소개](../docs/기능소개/도리-저장소-층.md).
 

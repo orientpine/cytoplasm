@@ -125,6 +125,21 @@ def fetch_at(pin: DoriPin, dest: Path) -> None:
         raise
 
 
+def move_refusal(src: Path) -> str | None:
+    """Why `move_to` would leave this checkout alone (on a branch, tracked edits), or None: checked before any layer moves."""
+    branch = subprocess.run(
+        ("git", "-C", str(src), "symbolic-ref", "--quiet", "--short", "HEAD"), capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if branch:
+        return f"DORI-PIN-UPDATE-REFUSED: {src} is on branch {branch}, not an installer checkout — leaving it alone"
+    edits = subprocess.run(
+        ("git", "-C", str(src), "status", "--porcelain", "--untracked-files=no"), capture_output=True, text=True, check=False
+    )
+    if edits.returncode != 0 or edits.stdout.strip():
+        return f"DORI-PIN-UPDATE-REFUSED: {src} has local changes — leaving it alone"
+    return None
+
+
 def move_to(pin: DoriPin, src: Path) -> str:
     """Moves a checkout this installer made (detached, no local edits) to the pinned commit; returns its old HEAD.
 
@@ -136,16 +151,8 @@ def move_to(pin: DoriPin, src: Path) -> str:
         raise PinError(f"DORI-PIN-UPDATE-REFUSED: {src} is not a git checkout")
     if old == pin.commit:
         return old
-    branch = subprocess.run(
-        ("git", "-C", str(src), "symbolic-ref", "--quiet", "--short", "HEAD"), capture_output=True, text=True, check=False
-    ).stdout.strip()
-    if branch:
-        raise PinError(f"DORI-PIN-UPDATE-REFUSED: {src} is on branch {branch}, not an installer checkout — leaving it alone")
-    edits = subprocess.run(
-        ("git", "-C", str(src), "status", "--porcelain", "--untracked-files=no"), capture_output=True, text=True, check=False
-    )
-    if edits.returncode != 0 or edits.stdout.strip():
-        raise PinError(f"DORI-PIN-UPDATE-REFUSED: {src} has local changes — leaving it alone")
+    if refused := move_refusal(src):
+        raise PinError(refused)
     _git(src, "fetch", "--quiet", "--depth", "1", pin.repo, pin.commit)
     _git(src, "checkout", "--quiet", "--detach", "FETCH_HEAD")
     head = checkout_head(src)

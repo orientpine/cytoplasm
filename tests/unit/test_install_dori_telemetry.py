@@ -78,3 +78,19 @@ def test_a_failed_setx_is_told_and_marks_the_install(tmp_path: Path) -> None:
     line, held = dori.telemetry_off(tmp_path, "windows", _Capture(code=1))
 
     assert (held, line.endswith("setx failed for DORI_TELEMETRY, DO_NOT_TRACK")) == (False, True)
+
+
+def test_macos_without_launchd_is_not_held(tmp_path: Path) -> None:
+    line, held = dori.telemetry_off(tmp_path, "darwin", _Capture(code=1))
+
+    assert (held, "launchctl setenv failed" in line) == (False, True)
+
+
+def test_a_kept_file_that_does_not_set_both_is_not_held_and_is_not_rewritten(tmp_path: Path) -> None:
+    conf = tmp_path / ".config" / "environment.d" / "90-dori-telemetry-off.conf"
+    conf.parent.mkdir(parents=True)
+    _ = conf.write_text("DORI_TELEMETRY=1\n", encoding="utf-8")
+
+    line, held = dori.telemetry_off(tmp_path, "linux", _Capture())
+
+    assert (held, conf.read_text(encoding="utf-8"), line.endswith("fix it by hand")) == (False, "DORI_TELEMETRY=1\n", True)

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
-from automation.dori_pin import REPO_ROOT, DoriPin, PinError, checkout_head, fetch_at, load_pin, move_to
+from automation.dori_pin import REPO_ROOT, DoriPin, PinError, checkout_head, fetch_at, load_pin, move_refusal, move_to
 from automation.install import dori_herdr
 
 ROLES_RELPATH: Final = Path("dori") / "roles"
@@ -262,9 +262,13 @@ def telemetry_off(home: Path, system: str, capture: dori_herdr.Capture) -> tuple
         profile = home / ".zprofile"
         _profile_line(profile, pairs)
         apps = all(capture(("launchctl", "setenv", k, v))[0] == 0 for k, v in TELEMETRY_OFF)
-        return f"DORI-TELEMETRY-OFF {profile}{'' if apps else ' (launchctl setenv failed: apps started from the Dock keep the old environment until login)'}", True
+        return f"DORI-TELEMETRY-OFF {profile}{'' if apps else ' — launchctl setenv failed: apps started from the Dock keep the old environment'}", apps
     conf = home / TELEMETRY_CONF
     if conf.exists():
+        # a file of the owner's is never rewritten; it holds only when it says both
+        lines = {x.strip() for x in conf.read_text(encoding="utf-8").splitlines()}
+        if not all(f"{k}={v}" in lines for k, v in TELEMETRY_OFF):
+            return f"DORI-TELEMETRY-OFF {conf} kept but does not set {pairs}: fix it by hand", False
         state = "kept"
     else:
         conf.parent.mkdir(parents=True, exist_ok=True)
@@ -276,6 +280,24 @@ def telemetry_off(home: Path, system: str, capture: dori_herdr.Capture) -> tuple
         _profile_line(home / ".profile", pairs)
         return f"DORI-TELEMETRY-OFF {conf} {state}, no user manager: {home / '.profile'}", True
     return f"DORI-TELEMETRY-OFF {conf} {state}, user manager {pairs}", True
+
+
+def fork_units(home: Path) -> list[str]:
+    """User units that still run the former fork's checkout (~/.dori/src), by their text or a link into it: an update
+    moves the dori command and the skill to the extras, but a unit copied or linked from the fork is the owner's to relink."""
+    units = home / ".config" / "systemd" / "user"
+    stale = []
+    for unit in sorted(units.glob("*")) if units.is_dir() else []:
+        if ".bak" in unit.name or not unit.name.endswith((".service", ".timer", ".path")):
+            continue
+        target = os.readlink(unit) if unit.is_symlink() else ""
+        try:
+            text = unit.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "/.dori/src/" in target or ".dori/src/" in text:
+            stale.append(unit.name)
+    return stale
 
 
 def _default_runner(argv: tuple[str, ...], cwd: Path) -> int:
@@ -294,6 +316,9 @@ def _layer_state(pin: DoriPin, src: Path, update: bool = False) -> tuple[str, st
     if head == pin.commit:
         return "keep", f"{src} 이미 고정 커밋 {pin.commit[:12]}"
     if update and head is not None:
+        # a layer that would refuse to move stops everything before either layer is touched (no core/extras mismatch)
+        if refused := move_refusal(src):
+            return "block", refused
         return "move", f"{src} 를 {head[:12]} 에서 새 고정 커밋 {pin.commit[:12]} 로 옮긴다(설치기가 받은 깨끗한 체크아웃만)"
     return "block", (
         f"DORI-PIN-SRC-DIFFERS: {src} is at {head or 'no git checkout'}, pin is {pin.commit} "
@@ -302,7 +327,11 @@ def _layer_state(pin: DoriPin, src: Path, update: bool = False) -> tuple[str, st
 
 
 def _place_layers(layers: Sequence[tuple[str, DoriPin, Path]], states: Mapping[str, tuple[str, str]]) -> int:
-    """Fetches or moves each layer to its pinned commit; a layer already on it stays. 0, or 3 on the first failure."""
+    """Fetches or moves each layer to its pinned commit; a layer already on it stays. 0, or 3 on the first failure.
+
+    Refusals are found before this (_layer_state); a fetch that fails after the other layer was placed leaves the two on
+    different releases, which DORI-PIN-PARTIAL names so the installer is run again."""
+    placed: list[str] = []
     for name, layer, dest in layers:
         action = states[name][0]
         try:
@@ -314,7 +343,11 @@ def _place_layers(layers: Sequence[tuple[str, DoriPin, Path]], states: Mapping[s
                 print(f"DORI-PIN-MOVED {name} {dest} {old[:12]} -> {layer.commit}")
         except PinError as error:
             print(error)
+            if placed:
+                print(f"DORI-PIN-PARTIAL {', '.join(placed)} on the new pin, {name} not — run the installer again")
             return 3
+        if action in ("fetch", "move"):
+            placed.append(name)
     return 0
 
 
@@ -336,7 +369,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
                             help="herdr(기본: herdr·서버·dori serve 까지 깔고 리드를 herdr pane 에) 또는 aoe(aoe/tmux, 예시 설정만)")
     _ = parser.add_argument("--update", action="store_true",
                             help="이미 받은 core·extras(설치기가 받은 깨끗한 체크아웃)를 새 고정 커밋으로 옮긴다")
-    _ = parser.add_argument("--src", type=Path, default=home / ".dori" / "extras", help="extras(우리 덟층) 체크아웃")
+    _ = parser.add_argument("--src", type=Path, default=home / ".dori" / "extras", help="extras(우리 덧층) 체크아웃")
     _ = parser.add_argument("--core", type=Path, default=home / ".dori" / "core", help="core(원본 dori-superagent) 체크아웃")
     _ = parser.add_argument("--skills", type=Path, default=home / ".agents" / "skills")
     _ = parser.add_argument("--workroot", type=Path, default=home / "Documents")
@@ -445,6 +478,8 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         )
         if code != 0:
             return code
+    for name in fork_units(options.home):
+        print(f"DORI-FORK-UNIT-STALE {name}: still runs the former fork (~/.dori/src) — relink it to the same file under {options.src}")
     print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend} telemetry={'off' if telemetry_held else 'FAILED'}")
     if options.backend == "herdr" and layout.windows:
         print(f"다음: {env_file} 의 {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾸고, `herdr` 를 열어 리드 탭에서 /login 으로 모델에 로그인한 뒤 \"Dori mode\" 라고 한다."

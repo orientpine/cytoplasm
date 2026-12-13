@@ -57,7 +57,7 @@ Python 3.11 이상으로 계획을 볼 수 있고, 실제 설치에는 git·Bun�
 그런 기존 노드 인프라의 유지보수는 아래 레거시 절차, 이미 도리로 전환된 노드의
 업데이트는 [P6 업그레이드 절차](#p6-기존-노드-업그레이드와-복구)를 따른다.
 
-라이선스: 설치되는 도리 포크에는 원본 dori-superagent에서 온 SUL-1.0 부분이 들어 있거나 앞으로 들어온다(목록은 덧층의 [NOTICE](https://github.com/orientpine/dori-extras/blob/main/NOTICE)). 그래서 사이토플라즘·도리 기본 설치는 비상업 목적으로, 무료일 때만 남에게 나눠 줄 수 있다. 사이토플라즘 자체 라이선스(Apache-2.0)는 바뀌지 않는다.
+라이선스: 설치되는 도리 원본 core(sisyphuslabs/dori-superagent)는 제3자 구성 요소를 뺀 나머지가 SUL-1.0([LICENSE](https://github.com/sisyphuslabs/dori-superagent/blob/main/LICENSE), 제3자 구성 요소는 각자 원래 라이선스)이고, 덧층 extras 에도 원본에서 온 SUL-1.0 부분이 들어 있다(목록은 덧층의 [NOTICE](https://github.com/orientpine/dori-extras/blob/main/NOTICE)). 그래서 사이토플라즘·도리 기본 설치는 비상업 목적으로, 무료일 때만 남에게 나눠 줄 수 있다. 사이토플라즘 자체 라이선스(Apache-2.0)는 바뀌지 않는다.
 
 설치 단계와 재실행 때 기존 지침을 보존하는 규칙은 [도리 프로필](#도리-프로필)에 있다.
 Hermes·cron·게이트웨이·플러그인·호환 패치는 기본 경로에 들어오지 않는다.
