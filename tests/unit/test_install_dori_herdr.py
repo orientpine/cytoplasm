@@ -123,6 +123,15 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+def _herdr_calls(world: _World) -> list[tuple[str, ...]]:
+    # what the herdr steps ran: the account-wide telemetry-off call (any backend, before herdr) is not one of them
+    return [c for c in world.calls if c[:3] != ("systemctl", "--user", "set-environment")]
+
+
+def _tree(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
 def _install(home: Path, world: _World, *extra: str, which: dict[str, str] | None = None) -> int:
     found = which if which is not None else {"git": "/usr/bin/git", "bun": "/usr/bin/bun", "omo": "/usr/bin/omo"}
     return dori.main(
@@ -319,7 +328,7 @@ def test_a_download_whose_sha256_differs_installs_nothing_and_stops(
     out = capsys.readouterr().out
     assert "DORI-HERDR-SHA-MISMATCH" in out
     assert not (home / ".local" / "lib" / "herdr").exists() or list((home / ".local" / "lib" / "herdr").iterdir()) == []
-    assert world.calls == []
+    assert _herdr_calls(world) == []
     assert "DORI-INSTALLED" not in out
 
 
@@ -340,8 +349,9 @@ def test_backend_aoe_installs_the_aoe_config_and_touches_no_herdr(home: Path, ca
     assert _install(home, world, "--backend", "aoe") == 0
 
     assert json.loads((home / ".dori" / "config.json").read_text(encoding="utf-8"))["backend"] == "aoe"
-    assert world.calls == [] and world.fetched == []
-    assert not (home / ".local").exists() and not (home / ".config").exists()
+    assert _herdr_calls(world) == [] and world.fetched == []
+    # the account-wide telemetry-off file is the one thing under ~/.config: core reports usage on any backend
+    assert not (home / ".local").exists() and _tree(home / ".config") == ["environment.d", "environment.d/90-dori-telemetry-off.conf"]
     assert "backend=aoe" in capsys.readouterr().out
 
 

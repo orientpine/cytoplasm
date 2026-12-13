@@ -43,6 +43,9 @@ _VERSION: Final = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 DIFF_LINE_LIMIT: Final = 40
 _CONFIG_EXAMPLES: Final = {"aoe": "config.aoe.example.json", "herdr": "config.example.json"}
 _ENV_EXAMPLE: Final = Path("skills") / "dori-mode" / "setups" / "discord-aoe" / "dori.env.example"
+# the upstream core reports usage counts unless one of these is set; the owner keeps telemetry out (Q19, 2026-12-13)
+TELEMETRY_OFF: Final = (("DORI_TELEMETRY", "0"), ("DO_NOT_TRACK", "1"))
+TELEMETRY_CONF: Final = Path(".config") / "environment.d" / "90-dori-telemetry-off.conf"
 _ENV_KEYS: Final = "DORI_DISCORD_TOKEN·GUILD·CHANNEL·OWNER"
 _TOOL_HINTS: Final = {
     "git": "sudo apt install -y git (윈도우: winget install Git.Git)",
@@ -238,6 +241,27 @@ def ensure_bun(scripts: Path, runner: Runner, capture: dori_herdr.Capture) -> bo
     return False
 
 
+def telemetry_off(home: Path, windows: bool, capture: dori_herdr.Capture) -> str:
+    """Every process of this account gets DORI_TELEMETRY=0 and DO_NOT_TRACK=1: the user's environment on Windows, else
+    environment.d (read by the user manager at login) and the running manager, so the units started next have them too."""
+    pairs = " ".join(f"{k}={v}" for k, v in TELEMETRY_OFF)
+    if windows:
+        failed = [k for k, v in TELEMETRY_OFF if capture(("setx", k, v))[0] != 0]
+        return f"DORI-TELEMETRY-OFF user environment {pairs}" + (f" — setx failed for {', '.join(failed)}" if failed else "")
+    conf = home / TELEMETRY_CONF
+    if conf.exists():
+        state = "kept"
+    else:
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        _ = conf.write_text("# dori: the upstream core sends no usage counts (cytoplasm installer)\n"
+                            + "".join(f"{k}={v}\n" for k, v in TELEMETRY_OFF), encoding="utf-8")
+        state = "new"
+    if capture(("systemctl", "--user", "set-environment", *pairs.split()))[0] != 0:
+        # no user manager (macOS): environment.d is not read there either, so the shell profile carries it
+        return f"DORI-TELEMETRY-OFF {conf} {state} — no user manager: add `export {pairs}` to your shell profile"
+    return f"DORI-TELEMETRY-OFF {conf} {state}, user manager {pairs}"
+
+
 def _default_runner(argv: tuple[str, ...], cwd: Path) -> int:
     try:
         return subprocess.run(argv, cwd=cwd, check=False).returncode
@@ -335,6 +359,8 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
     ]
     layout = dori_herdr.Layout(options.home, options.src)
     key = dori_herdr.platform_key()
+    steps.append(("dori-telemetry-off", "사용자 환경 변수(setx) DORI_TELEMETRY=0·DO_NOT_TRACK=1 — 원본 core 사용 통계 끔(형 Q19)" if layout.windows
+                  else f"{options.home / TELEMETRY_CONF} {'유지(이미 있음)' if (options.home / TELEMETRY_CONF).exists() else '새로 씀'} + systemctl --user set-environment — 원본 core 사용 통계 끔(DORI_TELEMETRY=0·DO_NOT_TRACK=1, 형 Q19)"))
     if options.backend == "herdr":
         steps += [(f"dori-{kind}", detail) for kind, detail in dori_herdr.plan(layout, tools, key)]
     for index, (kind, detail) in enumerate(steps, 1):
@@ -385,6 +411,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         example = (options.src / _ENV_EXAMPLE).read_text(encoding="utf-8")
         dori_herdr.write_private(env_file, env_template(example, options.backend))
         print(f"DORI-ENV {env_file} new (0600) — {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾼다")
+    print(telemetry_off(options.home, layout.windows, capture))
     for entry in files:
         if entry.state == "new":
             entry.path.parent.mkdir(parents=True, exist_ok=True)
