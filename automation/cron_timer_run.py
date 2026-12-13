@@ -54,7 +54,7 @@ _REASON_BY_CODE: Final = {"timeout": "시간 안에 끝나지 않았어요"}
 _REASON_BY_RC: Final = {124: "제한 시간을 넘겨 멈췄어요", 127: "작업 스크립트를 실행하지 못했어요"}
 _HANGUL: Final = re.compile(r"[가-힣]")
 #: 바깥 사이트가 느려 난 실패(메일 래퍼의 `browser_error`: CDP·로그인 폼·페이지 시간 초과)는 다음 틱이 다시
-#: 하므로 이만큼 이어져야 고장으로 연다. 10분 간격 mail-sync-watch 에서 여섯 틱이고, 2026-12-13 느린 구간은
+#: 하므로 이만큼 이어져야 고장으로 연다. 10분 간격 mail-sync-watch 에서 여섯 간격(일곱 번째 틱)이고, 2026-12-13 느린 구간은
 #: 성공이 섞여 40분을 넘지 않고 끊겼다(한 시간 내내 못 받으면 형의 메일이 정말 밀린다).
 SLOW_SITE_OPEN_AFTER: Final = timedelta(minutes=60)
 _SLOW_SITE: Final = "error_code=browser_error"
