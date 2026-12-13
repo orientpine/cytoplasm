@@ -307,6 +307,13 @@ def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp
             # a relative link (../../.dori/src/...) counts as well: resolved against its own folder
             target = Path(os.path.normpath(unit.parent / os.readlink(unit)))
             if not target.is_relative_to(fork):
+                # a link to a file elsewhere that itself runs the fork: that file is not this installer's to rewrite
+                try:
+                    target_text = target.read_text(encoding="utf-8")
+                except OSError:
+                    target_text = ""
+                if FORK_UNIT_PATH.search(target_text) or f"{fork}/" in target_text:
+                    left.append(unit.name)
                 continue
             new = src / target.relative_to(fork)
             if not new.is_file():
@@ -521,7 +528,17 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         )
         if code != 0:
             return code
-    unit_lines, stale = repoint_fork_units(options.home, options.src, capture, datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    fork_prefix = f"{options.home / '.dori' / 'src'}/"
+    for entry in files:
+        # a kept role file from the fork era names the fork's SKILL.md: only that path moves to the extras (backup kept)
+        if entry.state == "differs" and fork_prefix in (text := entry.path.read_text(encoding="utf-8")):
+            _ = shutil.copy2(entry.path, entry.path.with_name(f"{entry.path.name}.bak-dori-extras-{stamp}"))
+            _ = entry.path.write_text(text.replace(fork_prefix, f"{options.src}/"), encoding="utf-8")
+            print(f"DORI-ROLE-REPOINTED {entry.path}: its ~/.dori/src paths now name {options.src} (the rest kept)")
+    if config.exists() and fork_prefix in config.read_text(encoding="utf-8"):
+        print(f"DORI-CONFIG-FORK-PATH {config}: a setting still names {fork_prefix} — point it at {options.src}/")
+    unit_lines, stale = repoint_fork_units(options.home, options.src, capture, stamp)
     for line in unit_lines:
         print(line)
     for name in stale:

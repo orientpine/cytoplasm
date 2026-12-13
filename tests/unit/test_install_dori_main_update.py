@@ -56,3 +56,20 @@ def test_a_fork_unit_the_extras_lack_ends_the_update_with_exit_7(home: Path, tmp
 
     out = capsys.readouterr().out
     assert "DORI-FORK-UNIT-STALE only-in-fork.service" in out and "DORI-INSTALLED" in out
+
+
+def test_a_kept_role_file_and_the_config_from_the_fork_era_are_pointed_at_the_extras(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+    monkeypatch.setattr(dori, "load_pin", lambda: _fork(tmp_path))
+    mine = home / "Documents" / "zzangdori" / "AGENTS.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text(f"my own rules\nRead {home}/.dori/src/skills/dori-mode/SKILL.md first.\n", encoding="utf-8")
+    config = home / ".dori" / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f'{{"hooks": {{"start": "{home}/.dori/src/x.sh"}}}}\n', encoding="utf-8")
+
+    assert _run(home, runner=_Runner()) == 0
+
+    out = capsys.readouterr().out
+    assert mine.read_text(encoding="utf-8") == f"my own rules\nRead {home}/.dori/extras/skills/dori-mode/SKILL.md first.\n"
+    assert [p.name for p in mine.parent.glob("AGENTS.md.bak-dori-extras-*")] and f"DORI-ROLE-REPOINTED {mine}" in out
+    assert f"DORI-CONFIG-FORK-PATH {config}" in out and "/.dori/src/x.sh" in config.read_text(encoding="utf-8")

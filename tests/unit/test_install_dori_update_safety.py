@@ -111,3 +111,28 @@ def test_an_update_stops_before_moving_when_a_layer_is_on_a_branch_or_has_edits(
 
     assert [s[0] for s in states] == ["block", "block", "move"]
     assert "is on branch" in states[0][1] and "has local changes" in states[1][1]
+
+
+def test_a_link_to_a_file_elsewhere_that_runs_the_fork_is_named(tmp_path: Path) -> None:
+    units, _fork, extras = _fork_era(tmp_path)
+    elsewhere = tmp_path / "my-units" / "mine.service"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("ExecStart=%h/.dori/src/skills/dori-mode/x.sh\n", encoding="utf-8")
+    os.symlink(elsewhere, units / "mine.service")
+
+    assert dori.repoint_fork_units(tmp_path, extras, _Systemd(set()), "T") == ([], ["mine.service"])
+
+
+def test_a_move_failing_after_the_core_moved_names_the_partial_state(tmp_path: Path, monkeypatch, capsys) -> None:
+    pins = {"core": DoriPin("https://example.invalid/core.git", "c" * 40), "extras": DoriPin("https://example.invalid/extras.git", "e" * 40)}
+
+    def move(pin: DoriPin, dest: Path) -> str:
+        if pin is pins["extras"]:
+            raise dori.PinError("DORI-PIN-FETCH-FAIL: extras")
+        return "0" * 40
+
+    monkeypatch.setattr(dori, "move_to", move)
+    layers = [(name, pins[name], tmp_path / name) for name in ("core", "extras")]
+
+    assert dori._place_layers(layers, {"core": ("move", ""), "extras": ("move", "")}) == 3
+    assert "DORI-PIN-PARTIAL core on the new pin, extras not" in capsys.readouterr().out
