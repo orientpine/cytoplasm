@@ -74,7 +74,7 @@ def inputs(tmp: Path) -> tuple[Path, list[str]]:
     args = render_args()
     args[args.index("--bot-token-file") + 1] = str(token)
     args += [
-        "--fork-checkout", str(checkout), "--client-secret-file", str(client),
+        "--extras-checkout", str(checkout), "--client-secret-file", str(client),
         "--relay-key-file", str(key), "--pc-ip", "192.0.2.10",
     ]
     return repo, args

@@ -241,13 +241,28 @@ def ensure_bun(scripts: Path, runner: Runner, capture: dori_herdr.Capture) -> bo
     return False
 
 
-def telemetry_off(home: Path, windows: bool, capture: dori_herdr.Capture) -> str:
-    """Every process of this account gets DORI_TELEMETRY=0 and DO_NOT_TRACK=1: the user's environment on Windows, else
-    environment.d (read by the user manager at login) and the running manager, so the units started next have them too."""
+def _profile_line(profile: Path, pairs: str) -> None:
+    line = f"export {pairs}"
+    text = profile.read_text(encoding="utf-8") if profile.exists() else ""
+    if line not in text:
+        _ = profile.write_text(text + ("" if not text or text.endswith("\n") else "\n")
+                               + f"# dori: the upstream core sends no usage counts (cytoplasm installer)\n{line}\n", encoding="utf-8")
+
+
+def telemetry_off(home: Path, system: str, capture: dori_herdr.Capture) -> tuple[str, bool]:
+    """Every process of this account gets DORI_TELEMETRY=0 and DO_NOT_TRACK=1, and whether that held: on Windows the
+    user's environment (setx); on macOS the login shell's profile (~/.zprofile) and launchd (launchctl setenv) for apps;
+    elsewhere environment.d, read by the user manager at login, and the running manager so the units started next have
+    them too, else (no user manager) ~/.profile."""
     pairs = " ".join(f"{k}={v}" for k, v in TELEMETRY_OFF)
-    if windows:
+    if system == "windows":
         failed = [k for k, v in TELEMETRY_OFF if capture(("setx", k, v))[0] != 0]
-        return f"DORI-TELEMETRY-OFF user environment {pairs}" + (f" — setx failed for {', '.join(failed)}" if failed else "")
+        return f"DORI-TELEMETRY-OFF user environment {pairs}" + (f" — setx failed for {', '.join(failed)}" if failed else ""), not failed
+    if system == "darwin":
+        profile = home / ".zprofile"
+        _profile_line(profile, pairs)
+        apps = all(capture(("launchctl", "setenv", k, v))[0] == 0 for k, v in TELEMETRY_OFF)
+        return f"DORI-TELEMETRY-OFF {profile}{'' if apps else ' (launchctl setenv failed: apps started from the Dock keep the old environment until login)'}", True
     conf = home / TELEMETRY_CONF
     if conf.exists():
         state = "kept"
@@ -257,9 +272,10 @@ def telemetry_off(home: Path, windows: bool, capture: dori_herdr.Capture) -> str
                             + "".join(f"{k}={v}\n" for k, v in TELEMETRY_OFF), encoding="utf-8")
         state = "new"
     if capture(("systemctl", "--user", "set-environment", *pairs.split()))[0] != 0:
-        # no user manager (macOS): environment.d is not read there either, so the shell profile carries it
-        return f"DORI-TELEMETRY-OFF {conf} {state} — no user manager: add `export {pairs}` to your shell profile"
-    return f"DORI-TELEMETRY-OFF {conf} {state}, user manager {pairs}"
+        # no user manager now: environment.d waits for one, and the login shell carries it meanwhile
+        _profile_line(home / ".profile", pairs)
+        return f"DORI-TELEMETRY-OFF {conf} {state}, no user manager: {home / '.profile'}", True
+    return f"DORI-TELEMETRY-OFF {conf} {state}, user manager {pairs}", True
 
 
 def _default_runner(argv: tuple[str, ...], cwd: Path) -> int:
@@ -348,6 +364,10 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
     config = options.home / ".dori" / "config.json"
     env_file = options.home / ".dori" / "dori.env"
     link = options.skills / "dori-mode"
+    layout = dori_herdr.Layout(options.home, options.src)
+    system = "windows" if layout.windows else sys.platform
+    off_where = {"windows": "사용자 환경 변수(setx)", "darwin": f"{options.home / '.zprofile'} + launchctl setenv"}.get(
+        system, f"{options.home / TELEMETRY_CONF} + systemctl --user set-environment")
     steps = [
         ("dori-core", states["core"][1]),
         ("dori-extras", states["extras"][1]),
@@ -355,12 +375,10 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         ("dori-cli", f"bun install ({options.core}), bun install && bun link ({options.src / 'skills' / 'dori-mode' / 'scripts'}) — bun 이 engines.bun 보다 낮으면 먼저 bun upgrade"),
         ("dori-config", f"{config} {'유지(이미 있음)' if config.exists() else 'extras 예시 복사 ' + _CONFIG_EXAMPLES[options.backend]}"),
         ("dori-env", f"{env_file} {'유지(이미 있음)' if env_file.exists() else 'extras 예시 복사(0600) — ' + _ENV_KEYS + ' 네 줄만 채우면 된다'}"),
+        ("dori-telemetry-off", f"{off_where} — 원본 core 사용 통계 끔(DORI_TELEMETRY=0·DO_NOT_TRACK=1, 형 Q19)"),
         *((f"dori-role-{e.role.key}", f"{e.path} {({'new': '새로 씀', 'same': '같음 — 넘어감', 'differs': '다름 — 그대로 두고 차이만 보임'})[e.state]}") for e in files),
     ]
-    layout = dori_herdr.Layout(options.home, options.src)
     key = dori_herdr.platform_key()
-    steps.append(("dori-telemetry-off", "사용자 환경 변수(setx) DORI_TELEMETRY=0·DO_NOT_TRACK=1 — 원본 core 사용 통계 끔(형 Q19)" if layout.windows
-                  else f"{options.home / TELEMETRY_CONF} {'유지(이미 있음)' if (options.home / TELEMETRY_CONF).exists() else '새로 씀'} + systemctl --user set-environment — 원본 core 사용 통계 끔(DORI_TELEMETRY=0·DO_NOT_TRACK=1, 형 Q19)"))
     if options.backend == "herdr":
         steps += [(f"dori-{kind}", detail) for kind, detail in dori_herdr.plan(layout, tools, key)]
     for index, (kind, detail) in enumerate(steps, 1):
@@ -411,7 +429,8 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         example = (options.src / _ENV_EXAMPLE).read_text(encoding="utf-8")
         dori_herdr.write_private(env_file, env_template(example, options.backend))
         print(f"DORI-ENV {env_file} new (0600) — {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾼다")
-    print(telemetry_off(options.home, layout.windows, capture))
+    telemetry_line, telemetry_held = telemetry_off(options.home, system, capture)
+    print(telemetry_line)
     for entry in files:
         if entry.state == "new":
             entry.path.parent.mkdir(parents=True, exist_ok=True)
@@ -426,7 +445,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
         )
         if code != 0:
             return code
-    print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend}")
+    print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend} telemetry={'off' if telemetry_held else 'FAILED'}")
     if options.backend == "herdr" and layout.windows:
         print(f"다음: {env_file} 의 {_ENV_KEYS} 네 줄을 자기 봇 값으로 바꾸고, `herdr` 를 열어 리드 탭에서 /login 으로 모델에 로그인한 뒤 \"Dori mode\" 라고 한다."
               f" 도리 상시 루프는 작업 스케줄러 '{dori_herdr.SERVE_TASK}' 가 로그온마다 켭니다(토큰을 넣으면 다음 재시도 때 연결).")
