@@ -300,12 +300,16 @@ def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp
     moved: set[str] = set()
     if not units.is_dir():
         return lines, left
-    for unit in sorted([*units.glob("*"), *units.glob("*.wants/*")]):
+    # the unit files first, then the links: a .wants link sorts before the file it follows and would read its old text
+    paths = [*units.glob("*"), *units.glob("*.wants/*")]
+    for unit in sorted(paths, key=lambda path: (path.is_symlink(), str(path))):
         if ".bak" in unit.name or not unit.name.endswith((".service", ".timer", ".path")):
             continue
         if unit.is_symlink():
             # a relative link (../../.dori/src/...) counts as well: resolved against its own folder
             target = Path(os.path.normpath(unit.parent / os.readlink(unit)))
+            if target.parent == units:
+                continue  # an enable link to a unit file here: it follows that file, handled above
             if not target.is_relative_to(fork):
                 # a link to a file elsewhere that itself runs the fork: that file is not this installer's to rewrite
                 try:
@@ -327,7 +331,7 @@ def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp
         text = unit.read_text(encoding="utf-8")
         if not FORK_UNIT_PATH.search(text) and str(fork) + "/" not in text:
             continue
-        rewritten = FORK_UNIT_PATH.sub(f"{src}/", text).replace(f"{fork}/", f"{src}/")
+        rewritten = FORK_UNIT_PATH.sub(lambda _m: f"{src}/", text).replace(f"{fork}/", f"{src}/")
         wanted = [src / m.group(1) for m in re.finditer(re.escape(f"{src}/") + r"([^\s'\";]+)", rewritten)]
         if not all(path.exists() for path in wanted):
             left.append(unit.name)
@@ -541,6 +545,9 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = _default_runner,
     unit_lines, stale = repoint_fork_units(options.home, options.src, capture, stamp)
     for line in unit_lines:
         print(line)
+    if not args.update and (options.home / ".dori" / "src").is_dir() and dori_herdr._systemctl(capture, "is-active", "--quiet", dori_herdr.SERVE_UNIT)[0] == 0:
+        # without --update the serve unit is not restarted: on a fork-era node it serves the fork's code until then
+        print(f"DORI-FORK-UNIT-PENDING-RESTART {dori_herdr.SERVE_UNIT}: dori now runs {options.src}, the running serve until its next start")
     for name in stale:
         print(f"DORI-FORK-UNIT-STALE {name}: still runs the former fork (~/.dori/src) and its file is not in {options.src} — not done")
     print(f"DORI-INSTALLED core={pin.core.commit[:12]} extras={pin.extras.commit[:12]} roles={','.join(r.key for r in roles)} kept={kept} backend={options.backend} telemetry={'off' if telemetry_held else 'FAILED'}")

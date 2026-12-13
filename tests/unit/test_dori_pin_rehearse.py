@@ -27,12 +27,14 @@ def _fork(tmp_path: Path) -> tuple[str, str]:
     return f"file://{repo}", sha
 
 
-@pytest.mark.parametrize(("installer_rc", "pinned", "result"), [(0, True, 0), (3, True, 1), (0, False, 1)])
+@pytest.mark.parametrize(("installer_rc", "wrong", "result"), [(0, None, 0), (3, None, 1), (0, "extras", 1), (0, "core", 1)])
 def test_rehearse_fetches_the_exact_commit_and_dry_runs_the_installer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installer_rc: int, pinned: bool, result: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], installer_rc: int, wrong: str | None, result: int,
 ) -> None:
     url, sha = _fork(tmp_path)
-    pin = dori_pin.DoriPins(dori_pin.DoriPin(repo=url, commit=sha), dori_pin.DoriPin(repo=url, commit=sha if pinned else "f" * 40))
+    pinned = wrong is None
+    pin = dori_pin.DoriPins(dori_pin.DoriPin(repo=url, commit="f" * 40 if wrong == "core" else sha),
+                            dori_pin.DoriPin(repo=url, commit="f" * 40 if wrong == "extras" else sha))
     real = subprocess.run
     seen: list[tuple[str, ...]] = []
 
@@ -44,6 +46,8 @@ def test_rehearse_fetches_the_exact_commit_and_dry_runs_the_installer(
 
     monkeypatch.setattr(dori_pin.subprocess, "run", run)
     assert dori_pin._rehearse(pin) == result
+    if wrong:
+        assert f"DORI-PIN-REHEARSE-FAIL step=fetch-{wrong}" in capsys.readouterr().err and not seen
     if pinned:
         assert seen and "--dry-run" in seen[0]
         assert seen[0][seen[0].index("--src") + 1].endswith("/extras") and seen[0][seen[0].index("--core") + 1].endswith("/core")

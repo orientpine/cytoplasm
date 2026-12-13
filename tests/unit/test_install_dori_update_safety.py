@@ -54,6 +54,8 @@ def test_fork_era_units_are_re_pointed_at_the_extras_and_running_loops_restart(t
     os.symlink(fork / rel / "systemd" / "dori-lanes.service", units / "dori-lanes.service")
     os.symlink(fork / rel / "systemd" / "dori-lanes.service", units / "default.target.wants" / "dori-lanes.service")
     (units / "dori-session-watch.service").write_text(f"ExecStart=%h/.bun/bin/bun %h/.dori/src/{rel}/session-watch.ts\n", encoding="utf-8")
+    # enabled: its .wants link sorts before the file and must not read the file's old text
+    os.symlink(units / "dori-session-watch.service", units / "default.target.wants" / "dori-session-watch.service")
     (units / "dori-herdr.service").write_text("ExecStart=/bin/sh -c 'exec herdr server'\n", encoding="utf-8")
     systemd = _Systemd({"dori-lanes.service"})
 
