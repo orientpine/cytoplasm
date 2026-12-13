@@ -304,7 +304,8 @@ def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp
         if ".bak" in unit.name or not unit.name.endswith((".service", ".timer", ".path")):
             continue
         if unit.is_symlink():
-            target = Path(os.readlink(unit))
+            # a relative link (../../.dori/src/...) counts as well: resolved against its own folder
+            target = Path(os.path.normpath(unit.parent / os.readlink(unit)))
             if not target.is_relative_to(fork):
                 continue
             new = src / target.relative_to(fork)
@@ -330,10 +331,15 @@ def repoint_fork_units(home: Path, src: Path, capture: dori_herdr.Capture, stamp
         moved.add(unit.name)
     if moved:
         _ = dori_herdr._systemctl(capture, "daemon-reload")
-        for name in FORK_LOOP_UNITS:
-            if name in moved and dori_herdr._systemctl(capture, "is-active", "--quiet", name)[0] == 0:
+        for name in sorted(moved):
+            if not name.endswith(".service") or dori_herdr._systemctl(capture, "is-active", "--quiet", name)[0] != 0:
+                continue
+            if name in FORK_LOOP_UNITS:
                 code, _out = dori_herdr._systemctl(capture, "restart", name)
                 lines.append(f"DORI-FORK-UNIT-RESTARTED {name}" if code == 0 else f"DORI-FORK-UNIT-RESTART-FAIL {name}")
+            else:
+                # a lead, doriface or herdr unit is not restarted under its user: it runs the fork's code until then
+                lines.append(f"DORI-FORK-UNIT-PENDING-RESTART {name}: re-pointed, still running the former fork until its next start")
     return lines, sorted(set(left))
 
 

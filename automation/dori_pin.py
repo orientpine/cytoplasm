@@ -58,7 +58,7 @@ def _layer(data: dict[str, object], name: str) -> DoriPin:
         raise PinError(f"DORI-PIN-INVALID: [{name}] table missing")
     repo, commit = table.get("repo"), table.get("commit")
     if not isinstance(repo, str) or not (repo.startswith("https://") or Path(repo).is_absolute()):
-        raise PinError(f"DORI-PIN-INVALID: {name}.repo must be an https URL")
+        raise PinError(f"DORI-PIN-INVALID: {name}.repo must be an https URL or an absolute local path")
     if not isinstance(commit, str) or _SHA.fullmatch(commit) is None:
         raise PinError(f"DORI-PIN-INVALID: {name}.commit must be a full 40-hex SHA")
     return DoriPin(repo, commit)
