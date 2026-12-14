@@ -132,10 +132,14 @@ SYSTEM_ENV_KEEP = (
 RESOLVE_GROUP_PRIORITY = ("organization", "contacts", "history")
 
 # Cached from vendor/mailon/scraper.py (MAILON_LARGE_FILE_PATH, LARGE_FILE_HOSTS,
-# EXPIRED_LARGE_LINK_ERROR): which attachment rows are "대용량 첨부" links, and the error an
-# expired one leaves on its row.
+# EXPIRED_LARGE_LINK_ERROR, and the retry phase's attempt limits: max_attempts for a file,
+# EXTERNAL_MAX_ATTEMPTS for a large-file link): which attachment rows are "대용량 첨부" links, the
+# error an expired one leaves on its row, and after how many attempts a row is no longer retried.
+# The webmail writes the box's "다운로드 : ~" time in its own zone.
 LARGE_FILE_LINKS = {
     "path": "/bigfileDownload/",
     "hosts": ("filefree.mailplug.com",),
     "expired_error": "large-file link returned an HTML page (expired link)",
+    "retry_attempts": {"file": 5, "large-link": 10},
+    "zone": "Asia/Seoul",
 }

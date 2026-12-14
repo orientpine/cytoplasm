@@ -93,8 +93,8 @@ LARGE_FILE_HOSTS = frozenset({"filefree.mailplug.com"})
 # Other institutes run the same webmail (e.g. a sender's own mail host), with the same path.
 MAILON_LARGE_FILE_PATH = "/bigfileDownload/"
 # An expired large-file link answers 200 with MailOn's HTML notice page. This exact error is left
-# on its row: the retry phase stops trying it, and mail-get reports it as expired
-# (scripts/mailon_interface.LARGE_FILE_LINKS caches it).
+# on its row; mail-get reads it as expired only when the mail's box shows no date to go by
+# (scripts/mailon_interface.LARGE_FILE_LINKS caches it). A temporary HTML page is retried as usual.
 EXPIRED_LARGE_LINK_ERROR = "large-file link returned an HTML page (expired link)"
 # Links that failed under the old in-page fetch get a fresh retry budget on top of the usual 5.
 EXTERNAL_MAX_ATTEMPTS = 10
@@ -997,7 +997,6 @@ class InboxScraper:
         failed = [
             rec for rec in state_db.all_failed_attachments(max_attempts=EXTERNAL_MAX_ATTEMPTS)
             if (rec["attempts"] < max_attempts or is_large_file_link(rec["href"]))
-            and rec.get("error_msg") != EXPIRED_LARGE_LINK_ERROR
             and retry_due(rec)
         ]
         if not failed:

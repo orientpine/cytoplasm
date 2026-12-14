@@ -9,6 +9,7 @@ existing large-link and gate cases keep their pins.
 from __future__ import annotations
 
 import http.server
+import inspect
 import json
 import shlex
 import sqlite3
@@ -17,6 +18,7 @@ import threading
 import types
 from argparse import Namespace
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,6 +56,8 @@ def test_the_cached_large_link_contract_matches_the_vendored_scraper() -> None:
     assert cached["path"] == scraper_mod.MAILON_LARGE_FILE_PATH
     assert frozenset(cached["hosts"]) == scraper_mod.LARGE_FILE_HOSTS
     assert cached["expired_error"] == scraper_mod.EXPIRED_LARGE_LINK_ERROR
+    file_limit = inspect.signature(scraper_mod.InboxScraper.retry_failed_attachments).parameters["max_attempts"]
+    assert cached["retry_attempts"] == {"file": file_limit.default, "large-link": scraper_mod.EXTERNAL_MAX_ATTEMPTS}
 
 
 def test_the_expiry_is_read_from_the_large_file_box_in_mail_host_time() -> None:
@@ -62,7 +66,8 @@ def test_the_expiry_is_read_from_the_large_file_box_in_mail_host_time() -> None:
     assert mail_wrapper_read.large_link_expiry("다운로드 : ~ 2026.12.25 18:14") is None
 
 
-def _mailbox(repo: Path, rows: list[tuple[str, str, str, int | None, str | None]], body: str) -> Path:
+def _mailbox(repo: Path, rows: list[tuple[str, str, str, int | None, str | None]], body: str,
+             attempts: int = 1) -> Path:
     data = repo / "data"
     (data / "mails").mkdir(parents=True)
     (data / "mails/m.md").write_text(body, encoding="utf-8")
@@ -75,8 +80,8 @@ def _mailbox(repo: Path, rows: list[tuple[str, str, str, int | None, str | None]
     conn.execute("CREATE TABLE attachments (uid TEXT, filename TEXT, href TEXT, status TEXT, size_bytes INTEGER,"
                  " error_msg TEXT, attempts INTEGER, local_path TEXT, first_seen INTEGER, last_attempt INTEGER)")
     for filename, href, status, size, error in rows:
-        conn.execute("INSERT INTO attachments (uid, filename, href, status, size_bytes, error_msg)"
-                     " VALUES ('9900001', ?, ?, ?, ?, ?)", (filename, href, status, size, error))
+        conn.execute("INSERT INTO attachments (uid, filename, href, status, size_bytes, error_msg, attempts)"
+                     " VALUES ('9900001', ?, ?, ?, ?, ?, ?)", (filename, href, status, size, error, attempts))
     conn.commit()
     conn.close()
     return db
@@ -108,7 +113,7 @@ def test_mail_get_lists_a_large_link_still_being_fetched_with_its_expiry(
     assert "TOKENxyz" not in json.dumps(mail)
 
 
-def test_a_large_link_past_its_date_or_answered_by_the_expiry_page_reads_expired(
+def test_a_large_link_past_its_date_reads_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     _mailbox(tmp_path, [("a.pptx", LARGE, "fail", None, "large download still unfinished after 90s"),
@@ -116,6 +121,43 @@ def test_a_large_link_past_its_date_or_answered_by_the_expiry_page_reads_expired
                          scraper_mod.EXPIRED_LARGE_LINK_ERROR)],
              BOX.format(date="2001.01.01 00:00"))
     assert [item["status"] for item in _get(monkeypatch, capsys, tmp_path)["attachments"]] == ["expired", "expired"]
+
+
+def test_the_expiry_page_before_the_box_date_is_not_expired_and_counts_only_without_a_date() -> None:
+    error = scraper_mod.EXPIRED_LARGE_LINK_ERROR
+    state = mail_wrapper_read._attachment_state
+    now = datetime(2026, 12, 14, 18, 0)
+    # A temporary HTML page while the box still says 12-25: the collector keeps trying.
+    assert state("fail", True, 1, error, datetime(2026, 12, 25, 18, 14), now) == "not_saved"
+    assert state("fail", True, 1, error, None, now) == "expired"
+    assert state("fail", True, 1, "timed out", None, now) == "not_saved"
+
+
+def test_a_row_whose_retries_are_used_up_reads_failed_at_the_scrapers_limits() -> None:
+    state = mail_wrapper_read._attachment_state
+    now = datetime(2026, 12, 14, 18, 0)
+    future = datetime(2099, 1, 1)
+    assert state("fail", False, 4, "x", None, now) == "not_saved"
+    assert state("fail", False, 5, "x", None, now) == "failed"
+    assert state("fail", True, 9, "x", future, now) == "not_saved"
+    assert state("fail", True, 10, "x", future, now) == "failed"
+
+
+def test_an_index_without_the_newer_columns_lists_nothing_and_get_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    db = _mailbox(tmp_path, [], "본문")
+    conn = sqlite3.connect(db)
+    conn.execute("DROP TABLE attachments")
+    conn.execute("CREATE TABLE attachments (uid TEXT, filename TEXT, status TEXT)")
+    conn.commit()
+    conn.close()
+    assert _get(monkeypatch, capsys, tmp_path)["attachments"] == []
+
+
+def test_the_box_date_is_compared_on_the_webmail_clock() -> None:
+    assert abs((mail_wrapper_read.mail_host_now() - datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None))
+               .total_seconds()) < 5
 
 
 def test_a_saved_large_link_stays_saved_after_its_date_and_masked_names_are_hidden(
@@ -162,7 +204,7 @@ def _scraper(tmp_path: Path):
     return s
 
 
-def test_an_expired_link_fails_with_the_expiry_error_once_and_is_not_retried(
+def test_an_expired_page_is_recorded_as_such_leaves_no_file_and_is_still_retried_by_count(
     tmp_path: Path, expired_server: str,
 ) -> None:
     # Given: a large-file link whose server now answers with its HTML notice page.
@@ -172,16 +214,17 @@ def test_an_expired_link_fails_with_the_expiry_error_once_and_is_not_retried(
         c.execute("UPDATE attachments SET last_attempt = last_attempt - 86400")
         c.commit()
     scraper = _scraper(tmp_path)
-    # When: the retry phase runs, then runs again a day later.
+    # When: the retry phase runs, then runs again once its wait is over.
     assert scraper.retry_failed_attachments(db) == (0, 1)
     with db._conn() as c:
         c.execute("UPDATE attachments SET last_attempt = last_attempt - 86400")
         c.commit()
     second = scraper.retry_failed_attachments(db)
-    # Then: the row names the expiry, no partial file is left, and the server is asked only once.
+    # Then: the row names the expiry page and no partial file is left; a temporary page must not
+    # drop a file for good, so the next due run asks again (mail-get decides expiry by the box date).
     [row] = db.all_failed_attachments(max_attempts=scraper_mod.EXTERNAL_MAX_ATTEMPTS)
     assert row["error_msg"] == scraper_mod.EXPIRED_LARGE_LINK_ERROR
-    assert second == (0, 0) and _ExpiredPage.hits == 1
+    assert second == (0, 1) and _ExpiredPage.hits == 2
     assert not [path for path in (tmp_path / "att").rglob("*") if path.is_file()]
 
 

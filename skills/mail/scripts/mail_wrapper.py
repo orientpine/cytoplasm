@@ -32,8 +32,6 @@ import argparse
 import hashlib
 import json
 import re
-from datetime import datetime
-
 import mail_user_folders_mode
 from mail_sync_watch import NOW_WAIT_SECONDS, collection_lock
 from mailon_interface import (
@@ -52,6 +50,7 @@ from mail_wrapper_read import (
     _user_folder_where,
     attachment_list,
     distinct_addresses,
+    mail_host_now,
     rank_candidates,
     recipients,
     render_candidate,
@@ -186,7 +185,7 @@ def cmd_get(args) -> int:
     # The names mail-attachment takes, and whether each is on the node yet (a large-file link
     # streams slowly and may be retried for a while, then expires on the date its box shows).
     mail["attachments"] = attachment_list(cfg["db"], args.uid, markdown, args.masked,
-                                          cfg["mask_salt"], datetime.now())
+                                          cfg["mask_salt"], mail_host_now())
     if args.body:
         if md_path is None or not md_path.is_file():
             mail["body"] = None
