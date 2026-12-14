@@ -717,6 +717,81 @@ def test_browser_eval_json_unwraps_agent_browser_json_string():
 
 # ------------------------------------------- send verification (fail-closed)
 
+class _WaitOnlyBrowser:
+    def __init__(self):
+        self.waits = []
+
+    def wait_ms(self, milliseconds):
+        self.waits.append(milliseconds)
+
+
+def _scripted_list_reads(monkeypatch, outcomes):
+    from mailon import send_verify
+
+    remaining = list(outcomes)
+
+    def fake_fetch(_browser, _folder_uid, *, all_folders):
+        outcome = remaining.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(send_verify, "_fetch_list_page", fake_fetch)
+    monkeypatch.setattr(send_verify, "_page_diag", lambda _browser: "{}")
+    return remaining
+
+
+def _cdp_timeout():
+    from mailon.browser import BrowserError
+
+    return BrowserError("agent-browser failed (1): cmd=eval --stdin stderr="
+                        "✗ CDP command timed out: Runtime.evaluate")
+
+
+def test_pre_send_check_reads_the_list_again_after_a_cdp_timeout(monkeypatch):
+    from mailon import send_verify
+
+    remaining = _scripted_list_reads(monkeypatch, [_cdp_timeout(), _cdp_timeout(), []])
+    browser = _WaitOnlyBrowser()
+
+    found = send_verify.find_mail_match(
+        browser, "49527", "s", ("r@example.test",), 0, timeout_s=0, poll_interval_s=0)
+
+    assert found is False  # "no match" only after the read that succeeded
+    assert remaining == []
+    assert browser.waits == [1000, 1000]
+
+
+def test_pre_send_check_still_fails_closed_when_reads_keep_timing_out(monkeypatch):
+    import pytest
+
+    from mailon import send_verify
+    from mailon.browser import BrowserError
+
+    _scripted_list_reads(monkeypatch, [_cdp_timeout()] * 3)
+
+    with pytest.raises(BrowserError, match="timed out"):
+        send_verify.find_mail_match(
+            _WaitOnlyBrowser(), "49527", "s", ("r@example.test",), 0,
+            timeout_s=0, poll_interval_s=0)
+
+
+def test_pre_send_check_does_not_retry_other_browser_errors(monkeypatch):
+    import pytest
+
+    from mailon import send_verify
+    from mailon.browser import BrowserError
+
+    remaining = _scripted_list_reads(
+        monkeypatch, [BrowserError("Evaluation error: TypeError: x is null"), []])
+
+    with pytest.raises(BrowserError, match="TypeError"):
+        send_verify.find_mail_match(
+            _WaitOnlyBrowser(), "49527", "s", ("r@example.test",), 0,
+            timeout_s=0, poll_interval_s=0)
+    assert remaining == [[]]
+
+
 NOW_MS = 1_784_500_000_000
 SENT_FOLDER_UID = "49999"
 VERIFY_SUBJECT = "verify subject"
