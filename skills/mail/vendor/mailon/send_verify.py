@@ -110,12 +110,21 @@ def resolve_current_folder_uid(
     The SPA renders rows tens of seconds after login: poll until deadline.
     If rows never render, the recovery shared with sync reloads the page and
     then falls back to the confirmed sidebar label; otherwise fail closed WITH
-    page diagnostics for the post-mortem."""
+    page diagnostics for the post-mortem.
+
+    A row harvest that hits agent-browser's 30 s CDP limit on a slow page counts as "no rows
+    yet" and polling goes on to the deadline (2026-12-14); any other browser error raises."""
     deadline = clock() + timeout_s
     attempts = 0
     while True:
         attempts += 1
-        uid = _unwrap(browser.eval_js(ROW_HARVEST_JS))
+        try:
+            uid = _unwrap(browser.eval_js(ROW_HARVEST_JS))
+        except BrowserError as error:
+            if "timed out" not in str(error).lower():
+                raise
+            log.warning("mail-list row read timed out (attempt %d); polling on", attempts)
+            uid = ""
         if uid and uid != "null":
             return CurrentFolder(uid, "rows")
         if clock() >= deadline:

@@ -748,6 +748,37 @@ def _cdp_timeout():
                         "✗ CDP command timed out: Runtime.evaluate")
 
 
+class _TimeoutThenRowsBrowser(_WaitOnlyBrowser):
+    """The first row harvest hits the CDP limit; the next one finds the folder uid."""
+
+    def __init__(self, timeouts):
+        super().__init__()
+        self.timeouts = timeouts
+        self.harvests = 0
+
+    def eval_js(self, script):
+        from mailon.folders import ROW_HARVEST_JS
+
+        assert script == ROW_HARVEST_JS
+        self.harvests += 1
+        if self.harvests <= self.timeouts:
+            raise _cdp_timeout()
+        return '"49527"'
+
+
+def test_current_folder_poll_goes_on_after_a_cdp_timeout():
+    from mailon import send_verify
+
+    browser = _TimeoutThenRowsBrowser(timeouts=1)
+
+    found = send_verify.resolve_current_folder_uid(
+        browser, timeout_s=90, poll_interval_s=3, clock=lambda: 0.0)
+
+    assert found == send_verify.CurrentFolder("49527", "rows")
+    assert browser.harvests == 2
+    assert browser.waits == [3000]
+
+
 def test_pre_send_check_reads_the_list_again_after_a_cdp_timeout(monkeypatch):
     from mailon import send_verify
 
