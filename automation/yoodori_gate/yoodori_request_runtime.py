@@ -121,22 +121,34 @@ def stage_file(root: Path, name: str, source: BinaryIO) -> tuple[Path, str, int]
     return destination, digest.hexdigest(), size
 
 
-def _saved_rows(home: Path, uid: str) -> list[tuple[object, object]]:
+def _attachment_rows(home: Path, uid: str, saved: bool) -> list[tuple[object, object]]:
     data = home / ".hermes/mailon-runtime/state/data"
     try:
         db = sqlite3.connect(f"file:{data / 'state.db'}?mode=ro", uri=True)
         try:
-            return db.execute("SELECT filename, local_path FROM attachments WHERE uid = ? AND status = 'ok' "
-                              "ORDER BY rowid", (uid,)).fetchall()
+            return db.execute("SELECT filename, local_path FROM attachments WHERE uid = ? AND "
+                              + ("status = 'ok'" if saved else "status != 'ok'") + " ORDER BY rowid",
+                              (uid,)).fetchall()
         finally:
             db.close()
     except sqlite3.Error:
         raise Refused("mailbox index unreadable") from None
 
 
+def _saved_rows(home: Path, uid: str) -> list[tuple[object, object]]:
+    return _attachment_rows(home, uid, saved=True)
+
+
 def saved_attachment_names(home: Path, uid: str) -> list[str]:
     """Every saved attachment name of one mail in the owner's mailbox, in order, each once."""
     return list(dict.fromkeys(str(row[0]) for row in _saved_rows(home, uid)))
+
+
+def unsaved_attachment_names(home: Path, uid: str) -> list[str]:
+    """Names mailon recorded for one mail but has not saved (still retried, or an expired link)."""
+    saved = set(saved_attachment_names(home, uid))
+    return [name for name in dict.fromkeys(str(row[0]) for row in _attachment_rows(home, uid, saved=False))
+            if name not in saved]
 
 
 def saved_attachment(home: Path, uid: str, filename: str) -> tuple[int, Path]:
@@ -145,6 +157,11 @@ def saved_attachment(home: Path, uid: str, filename: str) -> tuple[int, Path]:
     rows = _saved_rows(home, uid)
     names = [str(row[0]) for row in rows]
     if filename not in names:
+        if filename in unsaved_attachment_names(home, uid):
+            # 2026-12-14 (owner Q956): a large-file link the slow webmail sends is cut by the
+            # sync's budget and saved by a later retry, or it has expired; mail-get tells which.
+            raise Refused("that attachment is not on the node yet; mail-get shows its status "
+                          "(not_saved: the mail collector retries it, expired: the sender must send it again)")
         raise Refused("no saved attachment by that name in that mail of the owner's mailbox")
     index = names.index(filename)
     local = rows[index][1]

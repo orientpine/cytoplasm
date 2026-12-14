@@ -130,3 +130,12 @@ SYSTEM_ENV_KEEP = (
 #: `resolve` 후보 순서를 결정론으로 둔다 — 실측으로 한 사람에 후보 3건·주소 2종이 순위 없이
 #: 돌아왔고, 호출자가 임의로 고르면 되돌릴 수 없는 오발송이 된다. 목록에 없는 group 은 맨 뒤.
 RESOLVE_GROUP_PRIORITY = ("organization", "contacts", "history")
+
+# Cached from vendor/mailon/scraper.py (MAILON_LARGE_FILE_PATH, LARGE_FILE_HOSTS,
+# EXPIRED_LARGE_LINK_ERROR): which attachment rows are "대용량 첨부" links, and the error an
+# expired one leaves on its row.
+LARGE_FILE_LINKS = {
+    "path": "/bigfileDownload/",
+    "hosts": ("filefree.mailplug.com",),
+    "expired_error": "large-file link returned an HTML page (expired link)",
+}

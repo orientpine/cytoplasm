@@ -32,6 +32,8 @@ import argparse
 import hashlib
 import json
 import re
+from datetime import datetime
+
 import mail_user_folders_mode
 from mail_sync_watch import NOW_WAIT_SECONDS, collection_lock
 from mailon_interface import (
@@ -48,6 +50,7 @@ from mail_wrapper_read import (
     _db_rows,
     _render_mail,
     _user_folder_where,
+    attachment_list,
     distinct_addresses,
     rank_candidates,
     recipients,
@@ -174,17 +177,22 @@ def cmd_get(args) -> int:
     md_rel = rows[0]["markdown_path"]
     md_path = cfg["repo"] / md_rel if md_rel else None
     # Opening one mail shows its To/Cc/Bcc as written (owner Q393 2026-10-30); list/search do not.
-    stored = recipients(md_path.read_text(encoding="utf-8")) if md_path and md_path.is_file() else {}
+    markdown = md_path.read_text(encoding="utf-8") if md_path and md_path.is_file() else ""
+    stored = recipients(markdown) if markdown else {}
     for key in ("to", "cc", "bcc"):
         value = stored.get(key)
         value = value if value is not None or key == "bcc" else ""
         mail[key] = mask_value(value, cfg["mask_salt"]) if args.masked and value is not None else value
+    # The names mail-attachment takes, and whether each is on the node yet (a large-file link
+    # streams slowly and may be retried for a while, then expires on the date its box shows).
+    mail["attachments"] = attachment_list(cfg["db"], args.uid, markdown, args.masked,
+                                          cfg["mask_salt"], datetime.now())
     if args.body:
         if md_path is None or not md_path.is_file():
             mail["body"] = None
             mail["body_note"] = "markdown 파일 없음"
         else:
-            body = md_path.read_text(encoding="utf-8")
+            body = markdown
             if args.masked:
                 mail["body_sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
                 mail["body_bytes"] = len(body.encode("utf-8"))

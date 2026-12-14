@@ -92,6 +92,10 @@ LARGE_FILE_HOSTS = frozenset({"filefree.mailplug.com"})
 # '/download' selector never matched it). Also public: 200 + the file without cookies (2026-10-19).
 # Other institutes run the same webmail (e.g. a sender's own mail host), with the same path.
 MAILON_LARGE_FILE_PATH = "/bigfileDownload/"
+# An expired large-file link answers 200 with MailOn's HTML notice page. This exact error is left
+# on its row: the retry phase stops trying it, and mail-get reports it as expired
+# (scripts/mailon_interface.LARGE_FILE_LINKS caches it).
+EXPIRED_LARGE_LINK_ERROR = "large-file link returned an HTML page (expired link)"
 # Links that failed under the old in-page fetch get a fresh retry budget on top of the usual 5.
 EXTERNAL_MAX_ATTEMPTS = 10
 # Webmail buttons that look like attachment links: English UI "Save" (the file's own href) and
@@ -886,9 +890,8 @@ class InboxScraper:
         try:
             opener = urllib.request.build_opener(_WebmailOnlyCookieRedirect)
             with opener.open(req, timeout=read_timeout) as resp:
-                # An expired large-file link answers 200 with MailOn's HTML notice page, not the file.
                 if not cookies and resp.headers.get_content_type() == "text/html":
-                    raise RuntimeError("large-file link returned an HTML page (expired link)")
+                    raise RuntimeError(EXPIRED_LARGE_LINK_ERROR)
                 with tmp_path.open("wb") as f:
                     # read1 returns after one socket read, so the budget is checked often.
                     read = resp.read if deadline is None else resp.read1
@@ -994,6 +997,7 @@ class InboxScraper:
         failed = [
             rec for rec in state_db.all_failed_attachments(max_attempts=EXTERNAL_MAX_ATTEMPTS)
             if (rec["attempts"] < max_attempts or is_large_file_link(rec["href"]))
+            and rec.get("error_msg") != EXPIRED_LARGE_LINK_ERROR
             and retry_due(rec)
         ]
         if not failed:
