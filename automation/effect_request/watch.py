@@ -210,10 +210,6 @@ def _message(record: EffectRequest, content: str, outcome: str) -> object | None
             fact = content.removeprefix("⛔ ").removesuffix(" — 다시 요청해야 한다.")
             if record.status == "abandoned":
                 owner = Action("reply", argument="실행하려면 다시 요청해 주세요.")
-        case "failed":
-            detail = Result("executed")
-            owner = Action("reply", argument="실행하려면 다시 요청해 주세요.")
-            fact = content.removeprefix("❌ ")
         case _:
             return None
     return OwnerMessage(
