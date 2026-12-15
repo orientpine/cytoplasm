@@ -12,7 +12,6 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -49,12 +48,11 @@ def notify_stale_key(stale: StaleTrustKey, warning: str) -> bool:
     from automation.owner_notice import notify_owner
 
     try:
-        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
+        from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
     except Exception:  # noqa: BLE001 - optional module initialization must preserve string delivery
         return notify_owner(warning, fault=True)
     if not getattr(owner_notice, "ACCEPTS_OWNER_MESSAGE", False):
         return notify_owner(warning, fault=True)
-    now = datetime.now(UTC)
     message = OwnerMessage(
         render_version="owner-ko-v6",
         subject_key=stale.tag,
@@ -71,7 +69,7 @@ def notify_stale_key(stale: StaleTrustKey, warning: str) -> bool:
         ),
         agent_next="검증된 릴리스까지만 계속 수렴; 키가 추가되면 다음 틱에 전진",
         recovery="not_applicable",
-        detail=Periodic(now, now),
+        detail=Result("executed"),
     )
     return notify_owner(warning, message=message, fault=True)
 

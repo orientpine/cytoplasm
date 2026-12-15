@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -320,7 +320,6 @@ def test_todo_expiry_budget_refusal_has_zero_effects(tmp_path: Path, monkeypatch
 def test_todo_preflight_card_survives_thread_creation(
     fallback: bool, existing: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from datetime import timedelta
     fixtures = import_module("tests.unit.test_todo_approval_producer")
     _cli_producer, FakeDirectory, _OWNER = fixtures._cli_producer, fixtures.FakeDirectory, fixtures._OWNER
     approval = import_module("todo_approval")
@@ -363,7 +362,8 @@ def test_todo_preflight_card_survives_thread_creation(
     assert record.render_version == ("todo-render-v1" if fallback else "todo-render-v4")
     assert transport.messages[record.message_id] == prepared[0][1]
     if not fallback:
-        assert (anchor + approval_ttl()).strftime("%m-%d %H:%M") in prepared[0][1]
+        kst = (anchor + approval_ttl()).astimezone(timezone(timedelta(hours=9)))
+        assert kst.strftime("%m-%d %H:%M") in prepared[0][1]
 
 
 def test_todo_deadline_and_version_when_real_generation_is_prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

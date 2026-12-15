@@ -17,23 +17,15 @@ from tests.unit.test_wiki_patent_approval_characterization import wiki_env as wi
 from tests.unit.test_patent_export_binding import env as env, SLUG
 
 
-@pytest.mark.parametrize("version", [2, 3])
-def test_wiki_version_when_new_card_is_posted(wiki_env, monkeypatch, version: int) -> None:
+def test_wiki_version_when_new_card_is_posted(wiki_env) -> None:
     # Given
-    if version == 2:
-        before_v6(monkeypatch)
     record = _new_draft()
     # When
     wiki_gate.post_confirm_message(record)
     # Then
     stored = wiki_gate.load_draft(record["id"])
-    assert stored.get("render_version") == version
-    content = wiki_env.contents[stored["confirm_message_id"]]
-    assert content == wiki_gate.confirm_text(stored)
-    wiki_gate._verify_message_binding({"content": content}, stored["channel_id"], record["sha256"])
-    if version == 3:
-        assert not any(label in content for label in FRAME_LABELS)
-        assert "✅" in content and "⛔" in content
+    assert stored.get("render_version") == 2
+    assert wiki_env.contents[stored["confirm_message_id"]] == wiki_gate.confirm_text(stored)
 
 
 @pytest.mark.parametrize("version", [3, 4])

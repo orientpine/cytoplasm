@@ -26,7 +26,7 @@ import pytest
 
 from automation import fault_inbox, healthcheck_notify as healthcheck, owner_notice
 from automation.healthcheck_notify import NotifyState, plan_notice
-from automation.interop.owner_message import OwnerMessage, Periodic, Ref
+from automation.interop.owner_message import OwnerMessage, Ref, Result
 
 HEALTH_OPEN: Final = 'healthcheck 실패가 새로 발생했습니다:\n  - cache\n노드에서 원인을 먼저 확인하세요 — 원인 확인 전 재시작·설정변경·키 재발급은 하지 않습니다.'
 HEALTH_CLOSED: Final = 'healthcheck 가 회복됐습니다:\n  - db'
@@ -200,7 +200,7 @@ def test_envelope_when_cli_reports_a_transition(
         return
     (message,) = captured
     (body,) = health_wire
-    assert message is not None and isinstance(message.detail, Periodic)
+    assert message is not None and message.detail == Result("executed")
     assert message.location == message.owner.target == location
     assert message.subject_key == ("cache, db" if transition == "mixed" else "cache")
     assert message.agent_next and message.recovery == "not_applicable"

@@ -71,7 +71,7 @@ def test_healthcheck_new_failure_uses_discord_header_with_sender_override(
     assert request.get_header("Authorization") == "Bot sender override synthetic credential"
     assert request.full_url.endswith("/channels/222222222222222222/messages")
     body = json.loads(request.data)["content"]
-    assert body.startswith("**📊") and "✅" not in body
+    assert body.startswith("**🔔") and "✅" not in body
     assert "new-failure" in body and "recovered" in body
     assert healthcheck_notify.load_state(path).open_incidents == ("new-failure",)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final
 
 from automation.interop import origin_notice
@@ -197,13 +197,13 @@ def _notice_record(record: EffectRequest) -> dict[str, str]:
 def _message(record: EffectRequest, content: str, outcome: str) -> object | None:
     try:
         from automation.interop.origin_notice import approval_location
-        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Result
+        from automation.interop.owner_message import Action, OwnerMessage, Result
     except Exception:  # noqa: BLE001 - optional envelope; the string notice still goes out
         return None
     owner = Action("none")
     match outcome:
         case "done":
-            detail: Periodic | Result = Result("executed")
+            detail = Result("executed")
             fact = content.removeprefix("✅ ")
         case "cancelled":
             detail = Result("cancelled")
@@ -211,8 +211,8 @@ def _message(record: EffectRequest, content: str, outcome: str) -> object | None
             if record.status == "abandoned":
                 owner = Action("reply", argument="실행하려면 다시 요청해 주세요.")
         case "failed":
-            now = datetime.now(UTC)
-            detail = Periodic(now, now)
+            detail = Result("executed")
+            owner = Action("reply", argument="실행하려면 다시 요청해 주세요.")
             fact = content.removeprefix("❌ ")
         case _:
             return None

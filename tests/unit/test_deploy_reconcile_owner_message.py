@@ -10,7 +10,7 @@ from typing import Final
 import pytest
 
 from automation import deploy_reconcile as reconcile, owner_notice
-from automation.interop.owner_message import OwnerMessage, Periodic, Ref
+from automation.interop.owner_message import OwnerMessage, Periodic, Ref, Result
 
 DRIFT: Final = 'prod has not converged to origin/main.\n  origin/main : bbb\n  runtime     : aaa\n  실패 3회 · 미수렴 10분\n자동 재시도는 계속됩니다. 반복되면 노드에서 원인을 확인하세요 (재시작·포인터 수정은 하지 마세요).'
 SKIP: Final = 'prod has not converged to origin/main.\n  origin/main : unresolved\n  runtime     : blocked: update-trust-block\n  실패 3회 · 미수렴 10분\n자동 재시도는 계속됩니다. 반복되면 노드에서 원인을 확인하세요 (재시작·포인터 수정은 하지 마세요).'
@@ -38,7 +38,7 @@ def check_observation(messages: list[OwnerMessage | None], kind: str, *, retry: 
         assert messages == []
         return
     (message,) = messages
-    assert message is not None and isinstance(message.detail, Periodic)
+    assert message is not None and isinstance(message.detail, Result if retry else Periodic)
     backlog = kind in {"clean", "behind", "dirty", "ahead"}
     key = "update-trust-block" if kind == "skip" else "bbb"
     assert message.subject_key == key
@@ -47,7 +47,7 @@ def check_observation(messages: list[OwnerMessage | None], kind: str, *, retry: 
     assert message.owner.target == (RELEASE_REF if backlog else Ref("resource", search=("운영 점검", key)))
     assert message.agent_next and message.recovery == "not_applicable"
     if retry:
-        assert message.detail.start == message.detail.end
+        assert message.detail == Result("executed")
     else:
         assert message.detail == (BACKLOG_WINDOW if backlog else DRIFT_WINDOW)
 
@@ -156,7 +156,7 @@ def test_rendered_wire_when_facade_supports_envelope(wire: list[str], kind: str,
         assert wire == []
         return
     (body,) = wire
-    assert body.startswith("**📊")
+    assert body.startswith("**🔔" if retry else "**📊")
     assert not any(label in body for label in ("-# 참조", "다음:", "취소 시", "위치:", "되돌리기:"))
     if kind in {"drift", "skip", "rollback"}:
         assert "3회" in body and "10분" in body

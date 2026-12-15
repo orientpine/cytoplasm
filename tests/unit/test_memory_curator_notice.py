@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from automation import owner_notice
-from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
+from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
 from automation.memory_curator import effects, reminder
 from tests.unit.test_memory_curator_effects import _posted_state
 
@@ -86,7 +86,7 @@ def test_envelope_fields_when_facade_accepts_messages(monkeypatch: pytest.Monkey
     ok = effects.alert_owner("near-cap body")
     ((content, message),) = sent
     assert ok and message is not None and message.fact == content == "near-cap body"
-    assert message.subject_key == "memory-curator" and isinstance(message.detail, Periodic)
+    assert message.subject_key == "memory-curator" and message.detail == Result("executed")
     assert message.owner == Action("none") and message.location == Ref("none")
     assert message.agent_next and message.recovery == "not_applicable"
 

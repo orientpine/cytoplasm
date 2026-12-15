@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final
 
 from automation.interop import origin_notice
@@ -153,13 +153,13 @@ def notice_text(record: NoteRequest, outcome: str) -> str:
 def _message(record: NoteRequest, content: str, outcome: str) -> object | None:
     try:
         from automation.interop.origin_notice import approval_location
-        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Result
+        from automation.interop.owner_message import Action, OwnerMessage, Result
     except Exception:  # noqa: BLE001 - optional envelope; the string notice still goes out
         return None
     owner = Action("none")
     match outcome:
         case "written":
-            detail: Periodic | Result = Result("executed")
+            detail = Result("executed")
             fact = f"{record.relpath} 저장 후 원격 사본도 일치하는지 확인했습니다."
         case "cancelled":
             detail = Result("cancelled")
@@ -167,8 +167,8 @@ def _message(record: NoteRequest, content: str, outcome: str) -> object | None:
             if record.status == "abandoned":
                 owner = Action("reply", argument="저장하려면 다시 요청해 주세요.")
         case "failed":
-            now = datetime.now(UTC)
-            detail = Periodic(now, now)
+            detail = Result("executed")
+            owner = Action("reply", argument="저장하려면 다시 요청해 주세요.")
             fact = content.removeprefix("❌ ")
         case _:
             return None

@@ -1,7 +1,7 @@
 """수렴 통지 어댑터: 기존 문자열 큐와 단일 인자 콜백은 그대로 둔다.
 
 pending_notice에는 문자열만 저장되므로 동결된 기존 형식을 한 경계에서 읽는다.
-새 통지는 호출자가 계산한 관측 구간을 쓰고, 재전송은 원래 구간 대신 재전송 시점만 기록한다.
+새 통지는 호출자가 계산한 관측 구간을 쓰고, 재전송에는 없는 시각을 만들지 않는다.
 회복만 담긴 소유자 통지는 성공으로 소비해 큐·사건 상태를 닫되 실제로 게시하지 않는다.
 """
 from __future__ import annotations
@@ -41,8 +41,7 @@ def build_notice(content: str, window: Window | None = None) -> OwnerMessage | N
     except Exception:  # noqa: BLE001 - optional module initialization must preserve string delivery
         return None
 
-    now = datetime.now(UTC)
-    detail = Periodic(now, now)
+    detail: Periodic | Result = Result("executed")
     if window is not None:
         try:
             detail = Periodic(*(datetime.fromtimestamp(value, UTC) for value in window))

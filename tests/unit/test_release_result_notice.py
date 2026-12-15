@@ -9,7 +9,7 @@ import pytest
 
 from automation import owner_notice, release_abandon, release_retire, skill_gate
 from automation.release_abandon import ReleaseAbandonOrder
-from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref, Result, render
+from automation.interop.owner_message import Action, OwnerMessage, Ref, Result, render
 
 RECORD: Final = {
     "version": "v1.2.3", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -63,7 +63,7 @@ def test_stale_envelope_when_tip_has_advanced(
     release_retire.notify_stale_approval(RECORD, TIP)
     (message,) = messages
     (body,) = deliveries
-    assert message is not None and isinstance(message.detail, Periodic)
+    assert message is not None and message.detail == Result("executed")
     assert message.owner.verb == "reply" and message.owner.target == Ref("self")
     assert message.owner.argument and message.owner.argument in body
     assert RECORD["version"] in body and TIP[:12] in body and RECORD["head_sha"][:12] in body

@@ -33,7 +33,7 @@ def test_v6_approval_puts_deadline_and_irreversible_on_the_ask_line() -> None:
                       detail=om.Approval(datetime(2026, 12, 16, 1, 0, tzinfo=UTC), "변경하지 않음"))
     ask = om.render(message, destination=HERE).splitlines()[-1]
     assert message.owner.argument in ask
-    assert "12-16 01:00" in ask
+    assert "12-16 10:00" in ask
     assert "되돌릴 수 없음" in ask
 
 

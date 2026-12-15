@@ -12,10 +12,9 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Final, Literal
 
-from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref, Result
+from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
 
 SPEAKER_FIELD: Final = "- 화자::"
 LEDGER_FILE: Final = "obsidian-enroll.json"
@@ -141,10 +140,9 @@ def enrolled_message(*, name: str, label: str, note_stem: str, seconds: float, r
 
 
 def failed_message(*, name: str, label: str, note_stem: str, reason: str) -> OwnerMessage:
-    now = datetime.now(UTC)
     return OwnerMessage(
         location=Ref("none"), owner=Action("open", argument="다시 시도하려면 노트의 `- 화자::` 줄을 고쳐 주세요."),
-        agent_next=None, detail=Periodic(now, now), render_version="owner-ko-v6",
+        agent_next=None, detail=Result("executed"), render_version="owner-ko-v6",
         subject_key=f"voice-catalog/enroll-failed/{note_stem}/{label}",
         subject=f"목소리 등록 실패 · {name}",
         fact=f"노트 「{note_stem}」 · {label} · {reason}",

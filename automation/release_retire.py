@@ -6,7 +6,6 @@ import os
 import tempfile
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -63,10 +62,9 @@ def _approval_location(record: Mapping[str, str]) -> Ref:
 def stale_message(record: Mapping[str, str], tip: str) -> OwnerMessage | None:
     """관측 구간 없는 불일치 탐지 결과이며 릴리스 실행 완료가 아니다."""
     try:
-        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
+        from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
     except Exception:  # noqa: BLE001 - optional module initialization must preserve string delivery
         return None
-    now = datetime.now(UTC)
     return OwnerMessage(
         render_version="owner-ko-v6",
         subject_key=record["version"], subject=f"릴리스 {record['version']} 보류",
@@ -74,7 +72,7 @@ def stale_message(record: Mapping[str, str], tip: str) -> OwnerMessage | None:
         location=_approval_location(record),
         owner=Action(verb="reply", target=Ref(scope="self"), argument="최신 변경으로 배포하려면 릴리스를 다시 요청해 주세요."),
         agent_next="재실행 시 옛 요청 감사 회수 후 새 승인 요청",
-        recovery="not_applicable", detail=Periodic(now, now),
+        recovery="not_applicable", detail=Result("executed"),
     )
 
 

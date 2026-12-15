@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final
 
 from automation.interop import origin_notice
@@ -145,26 +145,27 @@ def _notice_record(record: ProposalRecord) -> dict[str, str]:
 def _message(record: ProposalRecord, outcome: str) -> object | None:
     try:
         from automation.interop.origin_notice import approval_location
-        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Result
+        from automation.interop.owner_message import Action, OwnerMessage, Result
     except Exception:  # noqa: BLE001 - optional envelope; the string notice still goes out
         return None
+    owner = Action("none")
     match outcome:
         case "applied":
-            detail: Periodic | Result = Result("executed")
+            detail = Result("executed")
             fact = f"{record.project}에 할 일 {record.applied_todos}건을 반영했습니다."
         case "cancelled":
             detail = Result("cancelled")
             fact = ("승인 카드가 사라져 " if record.status == "abandoned" else "") + f"{record.project}에 반영하지 않았습니다."
         case "failed":
-            now = datetime.now(UTC)
-            detail = Periodic(now, now)
+            detail = Result("executed")
+            owner = Action("reply", argument="반영하려면 다시 요청해 주세요.")
             fact = f"{record.project}에 반영하지 못했습니다. {record.last_error}"
         case _:
             return None
     return OwnerMessage(
         subject_key=record.request_id, subject="프로젝트 제안", fact=fact,
         location=approval_location(_notice_record(record), search=("Discord 검색", record.request_id)),
-        owner=Action(verb="none"), agent_next=None, recovery="not_applicable",
+        owner=owner, agent_next=None, recovery="not_applicable",
         detail=detail, render_version="owner-ko-v6",
     )
 

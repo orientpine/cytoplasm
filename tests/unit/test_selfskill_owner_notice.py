@@ -12,7 +12,7 @@ import pytest
 
 from automation import owner_notice, supply_chain_shadow_watch as shadow
 from automation.interop import owner_message
-from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
+from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
 from automation.selfskill_audit import ledger, report
 from automation.selfskill_audit.claims import ApprovalClaimHit
 from automation.selfskill_audit.overlap import OverlapHit
@@ -150,7 +150,7 @@ def test_envelope_when_runtime_supports_it(
     # Then: an envelope reaches the real facade, not merely a discarded builder.
     assert len(messages) == 1
     (message,) = messages
-    assert isinstance(message.detail, Periodic)
+    assert message.detail == Result("executed")
     (body,) = posted
     assert not any(label in body for label in ("-# 참조", "다음:", "취소 시", "위치:", "되돌리기:"))
     assert message.subject_key == ("agent" if producer == "audit" else "mail")

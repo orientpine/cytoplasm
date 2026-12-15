@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal, TypeAlias, assert_never
 from urllib.parse import urlsplit
 
@@ -161,10 +161,12 @@ def render_v4(
     )
 
 
-def _deadline(iso: str) -> str:
-    """A deadline as the owner reads it: month-day and clock, no year or offset."""
-    day, _, clock = iso.partition("T")
-    return f"{day[5:]} {clock[:5]}"
+_KST = timezone(timedelta(hours=9))
+
+
+def _deadline(expiry: datetime) -> str:
+    """A deadline as the owner reads it: KST month-day and clock, whatever zone the producer used."""
+    return expiry.astimezone(_KST).strftime("%m-%d %H:%M")
 
 
 def render_v6(
@@ -183,13 +185,15 @@ def render_v6(
             if not ask and message.owner.verb == "react":
                 ask = "✅ 실행 / ⛔ 취소"
             if expiry is not None:
-                ask = f"{ask} · {_deadline(timestamp(expiry, 'expires_at'))}까지"
+                timestamp(expiry, "expires_at")
+                ask = f"{ask} · {_deadline(expiry)}까지"
             if message.recovery == "irreversible":
                 ask = f"{ask} · 되돌릴 수 없음"
         case Result(outcome=outcome):
             match outcome:
                 case "executed":
-                    icon = "✅"
+                    # A result that still asks him to act is a heads-up, as in thread titles.
+                    icon = "🔔" if ask else "✅"
                 case "cancelled":
                     icon = "⛔"
                 case "expired":
