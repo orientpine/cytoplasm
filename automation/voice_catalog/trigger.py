@@ -12,9 +12,10 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Final, Literal
 
-from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
+from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref, Result
 
 SPEAKER_FIELD: Final = "- 화자::"
 LEDGER_FILE: Final = "obsidian-enroll.json"
@@ -127,20 +128,11 @@ def dump_ledger(ledger: Ledger) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-Recovery = Literal["not_applicable", "irreversible"] | Action
-
-
-def _message(*, key: str, subject: str, fact: str, recovery: Recovery) -> OwnerMessage:
-    return OwnerMessage(
-        subject_key=key, subject=subject, fact=fact,
-        location=Ref(scope="none"), owner=Action(verb="none"), agent_next=None,
-        recovery=recovery, detail=Result(outcome="executed"),
-    )
-
-
 def enrolled_message(*, name: str, label: str, note_stem: str, seconds: float, recording_id: str) -> OwnerMessage:
-    return _message(
-        key=f"voice-catalog/enroll/{note_stem}/{label}",
+    # owner_text routes the recovery command’s .py filename to the fault inbox.
+    return OwnerMessage(
+        location=Ref("none"), owner=Action("none"), agent_next=None, detail=Result("executed"),
+        subject_key=f"voice-catalog/enroll/{note_stem}/{label}",
         subject=f"목소리 등록 · {name}",
         fact=(f"노트 「{note_stem}」 의 {label} 를 {name} 으로 등록했다 — 등록본 {seconds:.1f}초, "
               f"녹음 {recording_id}"),
@@ -149,10 +141,12 @@ def enrolled_message(*, name: str, label: str, note_stem: str, seconds: float, r
 
 
 def failed_message(*, name: str, label: str, note_stem: str, reason: str) -> OwnerMessage:
-    return _message(
-        key=f"voice-catalog/enroll-failed/{note_stem}/{label}",
+    now = datetime.now(UTC)
+    return OwnerMessage(
+        location=Ref("none"), owner=Action("open", argument="다시 시도하려면 노트의 `- 화자::` 줄을 고쳐 주세요."),
+        agent_next=None, detail=Periodic(now, now), render_version="owner-ko-v6",
+        subject_key=f"voice-catalog/enroll-failed/{note_stem}/{label}",
         subject=f"목소리 등록 실패 · {name}",
-        fact=(f"노트 「{note_stem}」 의 {label} 를 {name} 으로 등록하지 못했다 — {reason}. "
-              "노트의 `- 화자::` 줄을 고치면 다시 시도한다"),
+        fact=f"노트 「{note_stem}」 · {label} · {reason}",
         recovery="not_applicable",
     )

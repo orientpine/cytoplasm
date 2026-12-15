@@ -161,6 +161,54 @@ def render_v4(
     )
 
 
+def _deadline(iso: str) -> str:
+    """A deadline as the owner reads it: month-day and clock, no year or offset."""
+    day, _, clock = iso.partition("T")
+    return f"{day[5:]} {clock[:5]}"
+
+
+def render_v6(
+    message: OwnerMessage, refs: Presentation, timestamp: Callable[[datetime, str], str],
+) -> str:
+    """Only what came, what he is asked to do and how urgent (owner 2026-12-15).
+
+    The key, the agent's next step, the cancel effect and the recovery path stay in the
+    record; the frame rows older versions showed for them are not rendered. ``refs.owner``
+    is the ask (empty when nothing is asked), ``refs.location`` a link or empty.
+    """
+    ask = refs.owner
+    match message.detail:
+        case Approval(expires_at=expiry):
+            icon = "🔔"
+            if not ask and message.owner.verb == "react":
+                ask = "✅ 실행 / ⛔ 취소"
+            if expiry is not None:
+                ask = f"{ask} · {_deadline(timestamp(expiry, 'expires_at'))}까지"
+            if message.recovery == "irreversible":
+                ask = f"{ask} · 되돌릴 수 없음"
+        case Result(outcome=outcome):
+            match outcome:
+                case "executed":
+                    icon = "✅"
+                case "cancelled":
+                    icon = "⛔"
+                case "expired":
+                    icon = "💤"
+                case _:
+                    assert_never(outcome)
+        case Periodic():
+            icon = "📊"
+        case _:
+            assert_never(message.detail)
+    ask = ask.strip(" ·")
+    tail = [line for line in (ask, refs.location) if line and (line == ask or line not in ask)]
+    return "\n".join((
+        f"**{icon} {' '.join(message.subject.split())}**",
+        *(line.rstrip() for line in message.fact.split("\n")),
+        *tail,
+    ))
+
+
 def render_v2(
     message: OwnerMessage, refs: Presentation, timestamp: Callable[[datetime, str], str],
     *, full_reference: bool = False,

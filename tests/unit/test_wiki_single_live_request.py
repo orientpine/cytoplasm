@@ -252,7 +252,7 @@ def test_posting_persists_the_approval_thread_id_beside_the_unchanged_hash(
     assert stored["sha256"] == draft["sha256"]
     content = fake.contents[str(posted["confirm_message_id"])]
     assert f"sha256:{draft['sha256']}" in content
-    assert stored["render_version"] == 2
+    assert stored["render_version"] == 3
     assert stored["approval_thread_id"] not in content
 
 

@@ -55,7 +55,7 @@ def confirm_text(draft: dict, *, surface: str | None = None) -> str:
     match version:
         case 1:
             return _confirm_v1(draft, surface=surface)
-        case 2:
+        case 2 | 3:
             pass
         case _:  # 저장 레코드 경계: 알 수 없는 판본을 해석하지 않는다.
             raise GateError("알 수 없는 승인 렌더 판본 — 거부", 3)
@@ -65,10 +65,12 @@ def confirm_text(draft: dict, *, surface: str | None = None) -> str:
         raise GateError("승인 봉투 모듈 불가 — 거부", 3) from error
     here = Ref(scope="self")
     message = OwnerMessage(
-        subject_key=draft["id"], subject=draft["id"], fact=f"sha256:{draft['sha256']}",
+        subject_key=draft["id"], subject="위키 초안을 저장할까요?" if version == 3 else draft["id"],
+        fact=f"{draft['id']}\nsha256:{draft['sha256']}" if version == 3 else f"sha256:{draft['sha256']}",
         location=here, owner=Action("react", here, "✅ 실행 / ⛔ 취소"),
         agent_next="승인 시 저장", recovery="not_applicable",
         detail=Approval(None, "저장하지 않음"),
+        render_version="owner-ko-v6" if version == 3 else "owner-ko-v1",
     )
     try:
         return render(message, destination=here)
@@ -83,12 +85,16 @@ def post_confirm_message(draft: dict) -> dict:
     import wiki_binding
 
     bound = bool(_confirm_message_id(draft))
-    prepared = draft if bound else {**draft, "render_version": 2}
+    prepared = draft
     content = None
     if not bound:
         try:
+            from automation.interop import owner_message
+
+            version = 3 if "owner-ko-v6" in getattr(owner_message, "RENDER_VERSIONS", ()) else 2
+            prepared = {**draft, "render_version": version}
             content = confirm_text(prepared)
-        except GateError:
+        except (ImportError, GateError):
             prepared = {**draft, "render_version": 1}
             content = confirm_text(prepared)
     facade = wiki_approval.lifecycle()

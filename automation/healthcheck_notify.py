@@ -111,7 +111,7 @@ def plan_notice(
 def notice_message(state: NotifyState, following: NotifyState) -> OwnerMessage | None:
     """시각 없는 스윕 전이 결과. 원인 확인과 다음 스윕 관측을 구분한다."""
     try:
-        from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
+        from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
     except Exception:  # noqa: BLE001 - optional module initialization must preserve string delivery
         return None
     opened = tuple(name for name in following.open_incidents if name not in state.open_incidents)
@@ -128,12 +128,13 @@ def notice_message(state: NotifyState, following: NotifyState) -> OwnerMessage |
     location = Ref(scope="resource", search=("헬스체크", key))
     owner = Action("none")
     if opened:
-        owner = Action("open", location, "원인 확인; 확인 전 재시작·설정변경·키 재발급 금지")
+        owner = Action("open", location, "원인을 먼저 확인해 주세요. 그전에는 재시작·설정 변경·키 재발급을 하지 마세요.")
+    now = datetime.now(UTC)
     return OwnerMessage(
-        subject_key=key, subject="헬스체크 관측",
+        subject_key=key, subject="서버 상태 점검",
         fact=fact,
         location=location, owner=owner, agent_next="다음 스윕에서 상태 관측",
-        recovery="not_applicable", detail=Result("executed"), render_version="owner-ko-v2",
+        recovery="not_applicable", detail=Periodic(now, now), render_version="owner-ko-v6",
     )
 
 

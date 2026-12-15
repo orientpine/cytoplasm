@@ -1,7 +1,7 @@
 """수렴 통지 어댑터: 기존 문자열 큐와 단일 인자 콜백은 그대로 둔다.
 
 pending_notice에는 문자열만 저장되므로 동결된 기존 형식을 한 경계에서 읽는다.
-새 통지는 호출자가 계산한 관측 구간을 쓰고, 재전송에는 없는 시각을 만들지 않는다.
+새 통지는 호출자가 계산한 관측 구간을 쓰고, 재전송은 원래 구간 대신 재전송 시점만 기록한다.
 회복만 담긴 소유자 통지는 성공으로 소비해 큐·사건 상태를 닫되 실제로 게시하지 않는다.
 """
 from __future__ import annotations
@@ -41,7 +41,8 @@ def build_notice(content: str, window: Window | None = None) -> OwnerMessage | N
     except Exception:  # noqa: BLE001 - optional module initialization must preserve string delivery
         return None
 
-    detail: Periodic | Result = Result("executed")
+    now = datetime.now(UTC)
+    detail = Periodic(now, now)
     if window is not None:
         try:
             detail = Periodic(*(datetime.fromtimestamp(value, UTC) for value in window))
@@ -60,17 +61,19 @@ def build_notice(content: str, window: Window | None = None) -> OwnerMessage | N
             scope="resource", search=("Git 커밋", origin),
         )
         return OwnerMessage(
-            subject_key=key, subject="수렴 점검", fact=f"runtime {runtime}; {summary}",
+            render_version="owner-ko-v6",
+            subject_key=key, subject="배포 지연", fact=f"현재 상태 {runtime} · {summary}",
             location=location,
             owner=Action("open", Ref(scope="resource", search=("운영 점검", key)),
-                         "원인 확인; 재시작·포인터 수정 금지"),
+                         "원인을 확인해 주세요. 재시작하거나 배포 포인터를 바꾸지 마세요."),
             agent_next="자동 재시도 계속", recovery="not_applicable", detail=detail,
         )
     recovery = _RECOVERY.fullmatch(content)
     if recovery is not None:
         sha = recovery.group(1)
         return OwnerMessage(
-            subject_key=sha, subject="수렴 회복", fact="runtime이 목표에 도달",
+            render_version="owner-ko-v6",
+            subject_key=sha, subject="배포 복구", fact="목표 버전이 적용됐습니다.",
             location=Ref(scope="resource", search=("Git 커밋", sha)), owner=Action("none"),
             agent_next="다음 틱에서 상태 관측", recovery="not_applicable", detail=Result("executed"),
         )
