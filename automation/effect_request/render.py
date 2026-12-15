@@ -44,7 +44,10 @@ def _legacy_version(record: EffectRequest) -> str:
 
 
 def version_for(record: EffectRequest) -> str:
-    return RENDER_VERSION if record.render_version is None else record.render_version
+    """Stored version first; a posted card without one replays its schema's card, only new ones get v4."""
+    if record.render_version is not None:
+        return record.render_version
+    return RENDER_VERSION if record.message_id is None else _legacy_version(record)
 
 
 def drive_location(payload: dict[str, object]) -> str:

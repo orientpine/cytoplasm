@@ -34,7 +34,7 @@ def result_message(
     subject = {
         "response_availability": "에이전트 가용 시간 조회",
         "response_confirm_slot": "에이전트 일정 확인",
-    }.get(intent, f"에이전트 위임 응답 · {intent}" if intent else "에이전트 위임 응답")
+    }.get(intent, "에이전트 위임 응답")
     return OwnerMessage(
         render_version="owner-ko-v6",
         subject_key=correlation_id, subject=subject,
