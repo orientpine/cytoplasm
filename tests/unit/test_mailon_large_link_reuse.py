@@ -185,6 +185,23 @@ def test_a_spent_row_whose_saved_file_is_gone_is_left_alone(tmp_path, link, monk
     assert db.attachment_record("200", "paper.pdf") == before
 
 
+def test_a_saved_expired_link_page_is_never_copied(tmp_path, link):
+    # Given: an old row saved the link server's expiry alert page as the file and marked it ok.
+    db = StateDB(tmp_path / "state.db")
+    _saved_original(tmp_path, db, link, name="bundle.zip")
+    page = "<script>alert('다운로드 기간이 만료되었거나, 파일이 없습니다.');</script>".encode()
+    (tmp_path / "att" / "100" / "bundle.zip").write_bytes(page)
+    _spent_reply(db, link)
+    before = db.attachment_record("200", "paper.pdf")
+    # When: the sync's retry phase runs.
+    scraper = _scraper(tmp_path)
+    assert scraper.reuse_saved_large_link(db, "200", "paper.pdf", link) is None
+    assert scraper.retry_failed_attachments(db) == (0, 0)
+    # Then: the page is not handed on and the reply's row stays failed.
+    assert not (tmp_path / "att" / "200").exists() and _Handler.hits == 0
+    assert db.attachment_record("200", "paper.pdf") == before
+
+
 def test_the_copy_pass_stops_at_the_retry_phase_deadline(tmp_path, link):
     # Given: a spent row with a saved copy, and a retry phase whose deadline has passed.
     db = StateDB(tmp_path / "state.db")
