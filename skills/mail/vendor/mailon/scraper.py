@@ -166,13 +166,17 @@ RETRY_BACKOFF_MAX_S = 6 * 60 * 60
 
 # Before the downloader refused a text/html answer, an expired large-file link was saved as the
 # link server's 93-byte "download period expired" alert page under the file's own name and marked
-# ok; copying such a file would hand that page on as another mail's attachment.
+# ok; copying such a file would hand that page on as another mail's attachment. Only a small file is
+# judged, so a real multi-megabyte .html (or HTML-format .xls) attachment is still reused.
 _HTML_PAGE_STARTS = (b"<script", b"<html", b"<!doctype html")
+_HTML_PAGE_MAX_BYTES = 64 * 1024
 
 
 def _is_html_page(path: Path) -> bool:
+    if path.stat().st_size > _HTML_PAGE_MAX_BYTES:
+        return False
     with path.open("rb") as f:
-        head = f.read(64).lstrip().lower()
+        head = f.read(4096).removeprefix(b"\xef\xbb\xbf").lstrip().lower()
     return head.startswith(_HTML_PAGE_STARTS)
 
 
