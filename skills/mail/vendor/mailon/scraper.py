@@ -1064,7 +1064,7 @@ class InboxScraper:
         """Copy every failed large-file link another mail saved, past the retry cap and backoff.
 
         The copy reads a local file and never asks the link server, so the cap that keeps a slow
-        server from being fetched again does not apply to it. 2026-12-16: nine replies' rows had
+        server from being fetched again does not apply to it. 2026-12-16: ten mails' rows had
         spent their 10 tries before the copy existed and stayed failed while the saved file sat
         on disk. A row without a usable saved copy is left untouched (no attempt recorded), and so
         are the rows left once ``deadline`` (a time.monotonic() value) has passed.
