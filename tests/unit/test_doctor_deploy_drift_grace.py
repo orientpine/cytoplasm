@@ -59,7 +59,13 @@ def test_swap_onto_another_tree_does_not_cover_this_one(tmp_path: Path) -> None:
     other.mkdir()
     current.unlink()
     current.symlink_to(other)
+    os.utime(current, (_LANDED, _LANDED), follow_symlinks=False)
     assert _checks(home, release, current, 1, 97) == [("mailon-runtime-drift", Status.FAIL)]
+
+
+def test_pointer_passed_as_the_tree_is_timed_by_its_swap(tmp_path: Path) -> None:
+    home, _release, current = _node(tmp_path, tree_age=7200)
+    assert _checks(home, current, current, 1, 97) == []
 
 
 def test_unknown_runtime_is_still_reported_during_a_deploy(tmp_path: Path) -> None:
