@@ -13,16 +13,19 @@ from pathlib import Path
 from automation.doctor.scheduled import DEPLOY_GRACE_SECONDS, observe
 from automation.install.checks import Status
 
-_LANDED = datetime(2026, 12, 16, 10, 15, 23, tzinfo=UTC)
+_LANDED = datetime(2026, 12, 16, 10, 15, 23, tzinfo=UTC).timestamp()
 
 
-def _node(tmp_path: Path) -> tuple[Path, Path]:
+def _node(tmp_path: Path, *, tree_age: float = 0, swap_age: float = 0) -> tuple[Path, Path, Path]:
     home = tmp_path / "home"
     (home / ".hermes/mailon-runtime").mkdir(parents=True)
-    release = tmp_path / "release"
-    release.mkdir()
-    os.utime(release, (_LANDED.timestamp(), _LANDED.timestamp()))
-    return home, release
+    release = tmp_path / "releases/fb62b7b3"
+    release.mkdir(parents=True)
+    os.utime(release, (_LANDED - tree_age, _LANDED - tree_age))
+    current = tmp_path / "agent-current"
+    current.symlink_to(release)
+    os.utime(current, (_LANDED - swap_age, _LANDED - swap_age), follow_symlinks=False)
+    return home, release, current
 
 
 def _drift(code: int):
@@ -30,28 +33,38 @@ def _drift(code: int):
 
 
 def _at(seconds: float) -> datetime:
-    return datetime.fromtimestamp(_LANDED.timestamp() + seconds, tz=UTC)
+    return datetime.fromtimestamp(_LANDED + seconds, tz=UTC)
+
+
+def _checks(home: Path, release: Path, current: Path, code: int, seconds: float) -> list[tuple[str, Status]]:
+    return [(c.name, c.status) for c in observe(home, release, _drift(code), _at(seconds), current=current)]
 
 
 def test_drift_right_after_release_swap_is_not_a_fault(tmp_path: Path) -> None:
-    home, release = _node(tmp_path)
     # 10:17:00Z — 97 seconds after the tree swap, before the runtime rebuild finished.
-    assert observe(home, release, _drift(1), _at(97)) == ()
+    assert _checks(*_node(tmp_path), 1, 97) == []
 
 
 def test_drift_that_outlives_the_grace_window_still_fails(tmp_path: Path) -> None:
-    home, release = _node(tmp_path)
-    checks = observe(home, release, _drift(1), _at(DEPLOY_GRACE_SECONDS))
-    assert [(c.name, c.status) for c in checks] == [("mailon-runtime-drift", Status.FAIL)]
+    assert _checks(*_node(tmp_path), 1, DEPLOY_GRACE_SECONDS) == [("mailon-runtime-drift", Status.FAIL)]
+
+
+def test_rollback_onto_an_old_tree_is_timed_by_the_swap(tmp_path: Path) -> None:
+    assert _checks(*_node(tmp_path, tree_age=7200), 1, 97) == []
+
+
+def test_swap_onto_another_tree_does_not_cover_this_one(tmp_path: Path) -> None:
+    home, release, current = _node(tmp_path, tree_age=7200)
+    other = tmp_path / "releases/other"
+    other.mkdir()
+    current.unlink()
+    current.symlink_to(other)
+    assert _checks(home, release, current, 1, 97) == [("mailon-runtime-drift", Status.FAIL)]
 
 
 def test_unknown_runtime_is_still_reported_during_a_deploy(tmp_path: Path) -> None:
-    home, release = _node(tmp_path)
-    checks = observe(home, release, _drift(2), _at(97))
-    assert [(c.name, c.status) for c in checks] == [("mailon-runtime-drift", Status.WARN)]
+    assert _checks(*_node(tmp_path), 2, 97) == [("mailon-runtime-drift", Status.WARN)]
 
 
 def test_release_tree_newer_than_now_is_not_a_grace(tmp_path: Path) -> None:
-    home, release = _node(tmp_path)
-    checks = observe(home, release, _drift(1), _at(-60))
-    assert [(c.name, c.status) for c in checks] == [("mailon-runtime-drift", Status.FAIL)]
+    assert _checks(*_node(tmp_path), 1, -60) == [("mailon-runtime-drift", Status.FAIL)]
