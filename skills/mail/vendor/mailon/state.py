@@ -240,10 +240,10 @@ class StateDB:
         with self._conn() as c:
             rows = c.execute(
                 """SELECT a.uid, a.filename, a.href FROM attachments AS a
-                   WHERE a.status='fail' AND EXISTS (
+                   WHERE a.status='fail' AND a.href!='' AND EXISTS (
                        SELECT 1 FROM attachments AS b
                        WHERE b.href=a.href AND b.uid!=a.uid AND b.status='ok'
-                         AND b.local_path IS NOT NULL)
+                         AND b.local_path IS NOT NULL AND b.local_path!='')
                    ORDER BY a.first_seen""",
             ).fetchall()
             return [dict(r) for r in rows]

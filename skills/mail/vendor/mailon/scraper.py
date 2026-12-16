@@ -1030,7 +1030,7 @@ class InboxScraper:
         RETRY_LARGE_DOWNLOAD_BUDGET_S but never past the deadline, and the files left when less
         than RETRY_MIN_START_S remains are not tried this run (no attempt is recorded).
         """
-        copied = self.copy_saved_large_links(state_db)
+        copied = self.copy_saved_large_links(state_db, deadline=deadline)
         failed = [
             rec for rec in state_db.all_failed_attachments(max_attempts=EXTERNAL_MAX_ATTEMPTS)
             if (rec["attempts"] < max_attempts or is_large_file_link(rec["href"]))
@@ -1060,16 +1060,19 @@ class InboxScraper:
             self.large_download_budget_s, self.download_deadline = saved_budget
         return (succeeded, still_failing)
 
-    def copy_saved_large_links(self, state_db: StateDB) -> int:
+    def copy_saved_large_links(self, state_db: StateDB, *, deadline: float | None = None) -> int:
         """Copy every failed large-file link another mail saved, past the retry cap and backoff.
 
         The copy reads a local file and never asks the link server, so the cap that keeps a slow
         server from being fetched again does not apply to it. 2026-12-16: nine replies' rows had
         spent their 10 tries before the copy existed and stayed failed while the saved file sat
-        on disk. A row without a usable saved copy is left untouched (no attempt recorded).
+        on disk. A row without a usable saved copy is left untouched (no attempt recorded), and so
+        are the rows left once ``deadline`` (a time.monotonic() value) has passed.
         """
         copied = 0
         for rec in state_db.failed_attachments_with_saved_copy():
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             uid, filename, href = rec["uid"], rec["filename"], rec["href"]
             saved = self.reuse_saved_large_link(state_db, uid, filename, href)
             if saved is None:

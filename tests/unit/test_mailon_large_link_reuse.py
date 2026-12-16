@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.server
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -158,8 +159,9 @@ def test_a_row_past_the_retry_cap_is_copied_from_the_saved_file(tmp_path, link):
     assert db.has_attachment_ok("200", "paper.pdf")
 
 
-def test_a_row_past_the_retry_cap_without_a_saved_copy_is_left_alone(tmp_path, link):
-    # Given: a spent row whose link no other mail saved.
+def test_a_row_past_the_retry_cap_without_a_saved_copy_is_left_alone(tmp_path, link, monkeypatch):
+    # Given: a spent row whose link no other mail saved, past its backoff (only the cap holds it).
+    monkeypatch.setattr(scraper_mod, "retry_due", lambda rec, now=None: True)
     db = StateDB(tmp_path / "state.db")
     _spent_reply(db, link)
     before = db.attachment_record("200", "paper.pdf")
@@ -170,8 +172,9 @@ def test_a_row_past_the_retry_cap_without_a_saved_copy_is_left_alone(tmp_path, l
     assert db.attachment_record("200", "paper.pdf") == before
 
 
-def test_a_spent_row_whose_saved_file_is_gone_is_left_alone(tmp_path, link):
-    # Given: the original's row says ok but its file was removed.
+def test_a_spent_row_whose_saved_file_is_gone_is_left_alone(tmp_path, link, monkeypatch):
+    # Given: the original's row says ok but its file was removed; backoff is over.
+    monkeypatch.setattr(scraper_mod, "retry_due", lambda rec, now=None: True)
     db = StateDB(tmp_path / "state.db")
     _saved_original(tmp_path, db, link)
     (tmp_path / "att" / "100" / "paper.pdf").unlink()
@@ -179,6 +182,19 @@ def test_a_spent_row_whose_saved_file_is_gone_is_left_alone(tmp_path, link):
     before = db.attachment_record("200", "paper.pdf")
     # When / Then: the link is not fetched again and the row is untouched.
     assert _scraper(tmp_path).retry_failed_attachments(db) == (0, 0) and _Handler.hits == 0
+    assert db.attachment_record("200", "paper.pdf") == before
+
+
+def test_the_copy_pass_stops_at_the_retry_phase_deadline(tmp_path, link):
+    # Given: a spent row with a saved copy, and a retry phase whose deadline has passed.
+    db = StateDB(tmp_path / "state.db")
+    _saved_original(tmp_path, db, link)
+    _spent_reply(db, link)
+    before = db.attachment_record("200", "paper.pdf")
+    # When
+    copied = _scraper(tmp_path).copy_saved_large_links(db, deadline=time.monotonic() - 1)
+    # Then: nothing is copied and the row waits for the next run, unchanged.
+    assert copied == 0 and not (tmp_path / "att" / "200").exists()
     assert db.attachment_record("200", "paper.pdf") == before
 
 
