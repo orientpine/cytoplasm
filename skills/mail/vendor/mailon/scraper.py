@@ -814,19 +814,19 @@ class InboxScraper:
         target = self.attachments_dir / str(uid) / self._sanitize_filename(filename)
         for local in state_db.saved_paths_for_href(href, exclude_uid=uid):
             source = Path(local)
-            if not source.is_file() or not source.stat().st_size:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex[:12]}.part")
             try:
+                if not source.is_file() or not source.stat().st_size:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, tmp_path)
+                size = tmp_path.stat().st_size
                 tmp_path.replace(target)
             except OSError as e:
                 tmp_path.unlink(missing_ok=True)
                 log.warning("could not copy the saved large-file link for uid=%s %s: %s",
                             uid, filename, e)
                 continue
-            size = target.stat().st_size
             log.info("large-file link already saved for another mail; copied: uid=%s %s "
                      "(%d bytes)", uid, filename, size)
             return Attachment(filename=filename, local_path=target, size=size)

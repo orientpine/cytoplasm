@@ -11,6 +11,7 @@ import sys
 import threading
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,7 @@ for name in ("pyotp", "dotenv", "bs4"):
             stub.TOTP = stub.load_dotenv = stub.BeautifulSoup = object  # type: ignore[attr-defined]
             sys.modules[name] = stub
 sys.path.insert(0, str(ROOT / "skills/mail/vendor"))
+sys.path.insert(0, str(ROOT / "skills/mail/scripts"))
 
 from mailon import scraper as scraper_mod  # noqa: E402
 from mailon.state import StateDB  # noqa: E402
@@ -114,3 +116,52 @@ def test_a_webmail_link_is_never_copied_from_another_mail(tmp_path):
 
 def test_without_a_state_db_nothing_is_reused(tmp_path, link):
     assert _scraper(tmp_path).reuse_saved_large_link(None, "200", "paper.pdf", link) is None
+
+
+def test_an_empty_saved_file_is_not_copied(tmp_path, link):
+    db = StateDB(tmp_path / "state.db")
+    _saved_original(tmp_path, db, link)
+    (tmp_path / "att" / "100" / "paper.pdf").write_bytes(b"")
+    assert _scraper(tmp_path).reuse_saved_large_link(db, "200", "paper.pdf", link) is None
+
+
+def test_a_failed_copy_leaves_no_part_file_and_falls_back(tmp_path, link, monkeypatch):
+    # Given: the saved copy exists but the disk refuses the copy.
+    db = StateDB(tmp_path / "state.db")
+    _saved_original(tmp_path, db, link)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(scraper_mod.shutil, "copyfile", refuse)
+    # When / Then: nothing is reused and no partial file stays behind.
+    assert _scraper(tmp_path).reuse_saved_large_link(db, "200", "paper.pdf", link) is None
+    assert not list((tmp_path / "att").rglob("*.part"))
+
+
+def test_the_archive_recovery_fetch_copies_the_saved_file_without_the_link_server(
+        tmp_path, link, monkeypatch):
+    # Given: the archive recovery's fetch process, with the real MailOn state DB and scraper.
+    import mail_attachment_retry as retry
+
+    db = StateDB(tmp_path / "state.db")
+    _saved_original(tmp_path, db, link)
+    db.record_attachment("200", filename="paper.pdf", href=link, status="fail",
+                         error_msg="The read operation timed out")
+    cfg = SimpleNamespace(state_db_path=tmp_path / "state.db", attachments_dir=tmp_path / "att")
+    fakes = {
+        "mailon.config": {"load_config": lambda: cfg},
+        "mailon.login": {"login": lambda browser, config: None},
+        "mailon.main": {"_make_browser": lambda config: SimpleNamespace(close=lambda: None)},
+    }
+    for name, attributes in fakes.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(attributes)
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(sys, "argv", ["retry", "200", "paper.pdf", "600"])
+    # When
+    assert retry.main() == 0
+    # Then: the reply's copy is saved and recorded without one request to the link server.
+    assert _Handler.hits == 0
+    assert (tmp_path / "att" / "200" / "paper.pdf").read_bytes() == BODY
+    assert db.has_attachment_ok("200", "paper.pdf")
