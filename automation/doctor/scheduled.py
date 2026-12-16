@@ -13,6 +13,18 @@ from automation.install.checks import Status
 KST: Final = ZoneInfo("Asia/Seoul")
 # rag-ingest ticks every 10 minutes: one hour of a source never reading is a fault.
 RAG_SKIP_FAIL: Final = 6
+# A release swaps the code tree first and rebuilds the mailon runtime about two minutes later
+# (2026-12-16 v2.7.80: tree 10:15:23Z, runtime 10:17:11Z); a check inside that gap saw drift.
+DEPLOY_GRACE_SECONDS: Final = 600
+
+
+def _deploying(repo: Path, now: datetime) -> bool:
+    """The release tree landed under ten minutes ago, so its runtime may still be converging."""
+    try:
+        age = now.timestamp() - repo.stat().st_mtime
+    except OSError:
+        return False
+    return 0 <= age < DEPLOY_GRACE_SECONDS
 
 
 def _state(path: Path) -> dict:
@@ -36,7 +48,8 @@ def observe(home: Path, repo: Path, run: Run, now: datetime) -> tuple[JobCheck, 
             ("bash", str(repo / "skills/mail/scripts/mailon_runtime_drift.sh")),
             {"HOME": str(home), "AUTOPHAGY_REPO_ROOT": str(repo), "MAILON_RUNTIME_ROOT": str(runtime)},
         )
-        if code != 0:
+        # Drift that is still there after the grace window is reported by the next hourly check.
+        if code != 0 and not (code == 1 and _deploying(repo, now)):
             checks.append(JobCheck("mailon-runtime-drift", Status.FAIL if code == 1 else Status.WARN,
                                    "기관메일 런타임 드리프트" if code == 1 else "기관메일 런타임 판정 불가"))
     supply = _state(home / ".hermes/supply-chain-watch/tick.json")
