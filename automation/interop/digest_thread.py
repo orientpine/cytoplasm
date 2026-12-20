@@ -215,6 +215,10 @@ def _write_json(path: Path, data: Mapping[str, object]) -> None:
     os.replace(temporary, path)
 
 
+#: HTTP answers to the anchor edit that a retry cannot change (no access, message gone).
+_PERMANENT_HTTP: Final = frozenset({403, 404})
+
+
 def notice_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -224,7 +228,9 @@ def refresh_notice(thread: DigestThread, text: str, api: Callable[..., object]) 
 
     A thread opened on a message has that message's id, and the message lives in the
     thread's parent channel. An edit does not notify. A failed edit keeps the stored
-    digest, so the next tick tries again.
+    digest, so the next tick tries again, unless the failure cannot pass by itself (the
+    anchor is gone or belongs to another bot: 403/404, or no parent): that text is then
+    stored as done and only a changed list tries again.
     """
     digest = notice_digest(text)
     if digest == thread.notice_sha256:
@@ -236,8 +242,11 @@ def refresh_notice(thread: DigestThread, text: str, api: Callable[..., object]) 
             raise ValueError("thread has no parent channel")
         api("PATCH", f"/channels/{parent}/messages/{thread.channel_id}", {"content": text})
     except Exception as error:  # noqa: BLE001 — the notice is a convenience; cards stay in the thread
-        print(f"DIGEST-NOTICE-FAIL thread={thread.channel_id} err={type(error).__name__}", file=sys.stderr)
-        return
+        permanent = isinstance(error, ValueError) or getattr(error, "code", None) in _PERMANENT_HTTP
+        print(f"DIGEST-NOTICE-FAIL thread={thread.channel_id} err={type(error).__name__}"
+              f"{' permanent=1' if permanent else ''}", file=sys.stderr)
+        if not permanent:
+            return
     with _DayLock(thread.day):
         current = load(thread.day)
         if current is not None and current.channel_id == thread.channel_id:

@@ -273,10 +273,19 @@ def request_thread_notice(kind: ApprovalKind, request: RequestThread) -> str:
         )
 
 
+#: Discord refuses message content over 2000 characters; the notice leaves room under it.
+NOTICE_LIMIT: Final = 1900
+_ZWSP: Final = "\u200b"
+
+
 def _waiting_line(card: WaitingCard, link: Callable[[WaitingCard], str | None]) -> str:
     from automation.interop.owner_message import masked_discord_link
 
-    label = " ".join(card.label.split())[:REQUEST_TITLE_LIMIT] or "카드"
+    # A mail subject comes from its sender: a mention or channel tag in it must render as text.
+    label = (" ".join(card.label.split())[:REQUEST_TITLE_LIMIT] or "카드").replace("@", f"@{_ZWSP}")
+    label = label.replace("<#", f"<{_ZWSP}#")
+    if not card.message_id:  # where the card is is unknown (an older calendar mount): no link
+        return f"- {label}"
     url = link(card)
     return f"- {masked_discord_link(url, label)}" if url else f"- {label} · 카드 `{card.message_id}`"
 
@@ -287,6 +296,7 @@ def _waiting_notice(kind: ApprovalKind, request: RequestThread, cards: tuple[Wai
     Owner 2026-12-20: the digest notice said "🔔 승인 대기" with no card named and no link
     (and said it on a day no card waited). It now names each undecided card and links it;
     a card whose link cannot be made shows its message id. No card: it says none waits.
+    A list too long for one Discord message keeps the first cards and ends ``- 외 N건``.
     """
     from automation.interop.owner_message import (
         Action, Approval, OwnerMessage, Ref, Result, discord_link, render,
@@ -294,22 +304,31 @@ def _waiting_notice(kind: ApprovalKind, request: RequestThread, cards: tuple[Wai
 
     def link(card: WaitingCard) -> str | None:
         return discord_link(space="guild" if card.guild_id else "unknown", channel_id=card.channel_id,
-                            message_id=card.message_id or None, guild_id=card.guild_id).url
+                            message_id=card.message_id, guild_id=card.guild_id).url
 
     anchor = Ref(scope="self")
     detail = Approval(expires_at=None, cancel_effect="실행 안 함") if cards else Result(outcome="executed")
-    message = OwnerMessage(
-        subject_key=_request_title(request),
-        subject=f"승인 대기 {len(cards)}건" if cards else "승인 대기 없음",
-        fact="\n".join(_waiting_line(card, link) for card in cards),
-        location=anchor,
-        owner=Action(verb="react", target=anchor, argument="카드에서 ✅ 실행 / ⛔ 취소") if cards
-        else Action(verb="none"),
-        agent_next="카드가 정해지면 이 목록을 고칩니다", recovery="not_applicable", detail=detail,
-        render_version="owner-ko-v6",
-    )
-    body = "\n".join(line for line in render(message, destination=anchor).splitlines() if line)
-    return f"{request_thread_title(kind, request)}\n{body}"
+    lines = [_waiting_line(card, link) for card in cards]
+
+    def text(shown: int) -> str:
+        rest = len(lines) - shown
+        message = OwnerMessage(
+            subject_key=_request_title(request),
+            subject=f"승인 대기 {len(cards)}건" if cards else "승인 대기 없음",
+            fact="\n".join([*lines[:shown], *([f"- 외 {rest}건"] if rest else [])]),
+            location=anchor,
+            owner=Action(verb="react", target=anchor, argument="카드에서 ✅ 실행 / ⛔ 취소") if cards
+            else Action(verb="none"),
+            agent_next="카드가 정해지면 이 목록을 고칩니다", recovery="not_applicable", detail=detail,
+            render_version="owner-ko-v6",
+        )
+        body = "\n".join(line for line in render(message, destination=anchor).splitlines() if line)
+        return f"{request_thread_title(kind, request)}\n{body}"
+
+    shown = len(lines)
+    while shown > 0 and len(text(shown)) > NOTICE_LIMIT:
+        shown -= 1
+    return text(shown)
 
 
 def kind_thread_name(kind: ApprovalKind) -> str:
