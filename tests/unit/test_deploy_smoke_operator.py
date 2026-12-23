@@ -27,14 +27,16 @@ def _node_config(tmp_path: Path, ops: str = "opsx") -> Path:
 
 
 def _smoke(tmp_path: Path, runner_rc: int, *, scope: str = "", system_timer: str = "disabled",
-           system_user: str = "", ops: str = "opsx", alarm: str | None = None) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None, Path]:
+           system_user: str = "", system_active: str = "active", ops: str = "opsx",
+           alarm: str | None = None) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     runner_calls = tmp_path / "runner.calls"
     sudo_calls = tmp_path / "sudo.calls"
     _executable(tmp_path / "runner", f'echo ran >> "{runner_calls}"\nexit {runner_rc}\n')
     _executable(bin_dir / "systemctl",
-                f'case "$1" in is-enabled) echo {system_timer} ;; show) echo "{system_user}" ;; esac\n')
+                f'case "$1" in is-enabled) echo {system_timer} ;; is-active) echo {system_active} ;;\n'
+                f'  show) echo "{system_user}" ;; esac\n')
     _executable(
         bin_dir / "sudo",
         f'printf "%s\\n" "$*" >> "{sudo_calls}"\n'
@@ -171,6 +173,46 @@ def test_the_ops_fault_closes_when_the_reprovisioned_system_unit_passes(tmp_path
     assert result.returncode == 0, result.stderr
     assert [(row["kind"], row["source"]) for row in _faults(tmp_path)] == [
         ("fault-open", "deploy-smoke-ops"), ("fault-close", "deploy-smoke-ops")]
+
+
+def test_the_user_timer_runs_while_the_system_timer_is_enabled_but_stopped(tmp_path: Path) -> None:
+    # Given: the system timer runs as the operator but was stopped without being disabled.
+    result, tick, runner_calls = _smoke(tmp_path, 0, scope="user", system_timer="enabled", system_user=_me(),
+                                        system_active="inactive", alarm="true")
+
+    # Then: the user timer does not skip, so the daily check keeps running.
+    assert result.returncode == 0, result.stderr
+    assert runner_calls.read_text(encoding="utf-8") == "ran\n"
+    assert tick is not None and tick["outcome"] == "success"
+
+
+def test_an_ops_run_with_an_expired_heartbeat_fails_and_opens_a_fault(tmp_path: Path) -> None:
+    # Given: the operator timer last ran more than 48 hours ago.
+    _ = _smoke(tmp_path, 0, scope="user", alarm=None)
+    heartbeat = tmp_path / "private/deploy-reconcile/deploy-smoke-operator.heartbeat"
+    stale = heartbeat.stat().st_mtime - 49 * 3600
+    os.utime(heartbeat, (stale, stale))
+
+    # When: the old ops unit fires.
+    result, _, _ = _smoke(tmp_path, 0, ops=_me())
+
+    # Then: it fails and opens deploy-smoke-ops.
+    assert result.returncode == 4
+    assert [(row["kind"], row["source"]) for row in _faults(tmp_path)] == [("fault-open", "deploy-smoke-ops")]
+
+
+def test_a_failing_user_run_keeps_the_heartbeat_and_swaps_the_ops_fault_for_a_smoke_fault(tmp_path: Path) -> None:
+    # Given: an ops run opened deploy-smoke-ops.
+    _ = _smoke(tmp_path, 0, ops=_me())
+
+    # When: the operator timer runs and the smoke fails.
+    result, _, _ = _smoke(tmp_path, 5, scope="user", alarm=None)
+
+    # Then: the heartbeat proves the timer runs, the ops fault closes and the smoke failure opens.
+    assert result.returncode == 5
+    assert (tmp_path / "private/deploy-reconcile/deploy-smoke-operator.heartbeat").is_file()
+    assert sorted((row["kind"], row["source"]) for row in _faults(tmp_path)) == [
+        ("fault-close", "deploy-smoke-ops"), ("fault-open", "deploy-smoke"), ("fault-open", "deploy-smoke-ops")]
 
 
 def test_the_user_timer_runs_when_the_system_timer_is_not_enabled(tmp_path: Path) -> None:
