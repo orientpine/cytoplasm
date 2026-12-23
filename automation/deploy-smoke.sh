@@ -10,8 +10,8 @@ readonly SYSTEM_TIMER="autophagy-deploy-smoke.timer"
 readonly SYSTEM_SERVICE="autophagy-deploy-smoke.service"
 
 #: The operator's user timer (DEPLOY_SMOKE_SCOPE=user, placed by deploy_smoke_release.sh) and the
-#: root-installed system timer run the same smoke. A system unit that runs as the operator (new
-#: installs) owns the run, so the user timer logs a skip and leaves the tick alone: both write the
+#: root-installed system timer run the same smoke. A system timer that is enabled, active and runs
+#: as the operator (new installs) owns the run, so the user timer logs a skip and leaves the tick alone: both write the
 #: operator's tick.json, and a skip must not overwrite the system run's real result. A system unit
 #: still running as ops (installed before the fix; a release cannot rewrite it) can never pass, so
 #: there the user timer runs and the ops run below exits without a tick or a fault.
