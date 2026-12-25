@@ -1212,13 +1212,15 @@ def main() -> int:
                 result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=TIMEOUT,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
                 # Only the footer's own field: a short id also occurs inside event ids and titles.
-                events, footer, rest = result.stdout.decode("utf-8").rpartition(
-                    f" calendar={argv[6]} days={argv[4]}\n")
-                rc = result.returncode or int(not footer or bool(rest))
-                if rc:
-                    sys.stderr.write("calendar read failed\n")
+                listed = None if result.returncode else re.fullmatch(
+                    rf"(.*^LISTED n=[0-9]+) calendar={re.escape(argv[6])} days={argv[4]}\n",
+                    result.stdout.decode("utf-8"), re.DOTALL | re.MULTILINE)
+                if listed:
+                    rc = 0
+                    sys.stdout.write(f"{listed[1]} calendar={words[3]} days={argv[4]}\n")
                 else:
-                    sys.stdout.write(f"{events} calendar={words[3]} days={argv[4]}\n")
+                    rc = result.returncode or 1
+                    sys.stderr.write("calendar read failed\n")
             else:
                 rc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=TIMEOUT, check=False).returncode
     except (Refused, yoodori_jobs.JobRefused) as exc:

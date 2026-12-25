@@ -34,9 +34,10 @@ def test_read_only_selection(config, query):
 
 
 @pytest.mark.parametrize(("problem", "reason"), [
-    ("missing", "missing"), ("link", "unsafe"), ("parent-link", "unsafe"), ("fifo", "unsafe"),
-    ("directory", "unsafe"), ("mode", "unsafe"), ("owner", "unsafe"), ("broken", "invalid"),
-    ("duplicate", "invalid"), ("invalid-key", "invalid"), ("invalid-value", "invalid"), ("array", "invalid"),
+    ("missing", "missing"), ("link", "unsafe or unreadable"), ("parent-link", "unsafe or unreadable"),
+    ("fifo", "unsafe"), ("directory", "unsafe or unreadable"), ("mode", "unsafe"), ("owner", "unsafe"),
+    ("broken", "invalid"), ("duplicate", "invalid"), ("invalid-key", "invalid"), ("invalid-value", "invalid"),
+    ("invalid-id", "invalid"), ("array", "invalid"),
     ("empty", "invalid"), ("alias-is-id", "invalid"), ("oversized", "invalid")])
 def test_untrusted_file_discloses_nothing(config, monkeypatch, problem, reason):
     if problem == "missing":
@@ -48,6 +49,7 @@ def test_untrusted_file_discloses_nothing(config, monkeypatch, problem, reason):
     elif problem in {"fifo", "directory"}:
         config.unlink()
         os.mkfifo(config) if problem == "fifo" else config.mkdir()
+        config.chmod(0o600)  # Only the file type is wrong.
     elif problem == "mode":
         config.chmod(0o640)
     elif problem == "owner":
@@ -56,6 +58,7 @@ def test_untrusted_file_discloses_nothing(config, monkeypatch, problem, reason):
         config.write_text({"broken": CAL, "duplicate": '{"blue":"a","blue":"b"}',
                            "invalid-key": json.dumps({"blue": CAL, CAL: "x"}),
                            "invalid-value": json.dumps({"blue": CAL, "other": None}),
+                           "invalid-id": json.dumps({"blue": CAL, "other": "--calendar"}),
                            "array": "[]",
                            "empty": "{}",
                            "alias-is-id": json.dumps({"blue": CAL, "amber": "blue"}),
@@ -63,7 +66,7 @@ def test_untrusted_file_discloses_nothing(config, monkeypatch, problem, reason):
                            "oversized": json.dumps({"blue": CAL}).ljust(65537)}[problem])
     with pytest.raises(gate.Refused) as exc:
         gate.build(READ)
-    assert str(exc.value).startswith(reason) and "available: none" in str(exc.value)
+    assert str(exc.value) == f"{reason} calendar config; available: none"
     assert CAL not in str(exc.value) and "blue" not in str(exc.value)
 
 
@@ -131,7 +134,9 @@ def test_only_the_footer_field_is_renamed(config, monkeypatch, capsys):
         f"EVENT id=primary1 start=2030-01-02 summary={title}\nLISTED n=1 calendar=blue days=7\n")
 
 
-@pytest.mark.parametrize("output", [f"LISTED calendar={CAL}", f"LISTED n=0 calendar={CAL} days=7\n{CAL}"])
+@pytest.mark.parametrize("output", [
+    f"LISTED calendar={CAL}", f"LISTED n=0 calendar={CAL} days=7\n{CAL}", f"LISTED calendar={CAL} days=7",
+    f"LISTED n=0 raw={CAL} calendar={CAL} days=7", f"EVENT id=a summary=LISTED n=0 calendar={CAL} days=7"])
 def test_unexpected_footer_is_not_printed(config, monkeypatch, capsys, output):
     monkeypatch.setattr(gate, "LIVE", gate.HOME)
     script = gate.HOME / "calendar/scripts/calendar_cli.py"
