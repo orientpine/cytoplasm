@@ -36,9 +36,12 @@ def test_edge_days(day: date, workday: bool, tmp_path: Path) -> None:
     assert is_workday(day, tmp_path) is workday
 
 
-def test_the_node_names_its_own_days_off(tmp_path: Path) -> None:
+def test_the_node_names_its_own_days_off(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / DAYS_OFF_FILE
     path.parent.mkdir(parents=True)
-    path.write_text("# company\n2026-12-30\n2026-12-31  # year end\n", encoding="utf-8")
+    path.write_text("# company\n\n2026.12.29\n2026-12-30\n2026-12-31  # year end\n", encoding="utf-8")
     assert not is_workday(date(2026, 12, 30), tmp_path) and not is_workday(date(2026, 12, 31), tmp_path)
+    # A line that is not an ISO date is named, not silently dropped.
+    capsys.readouterr()
     assert is_workday(date(2026, 12, 29), tmp_path)
+    assert capsys.readouterr().err.count("DAYS-OFF-INVALID") == 1

@@ -3,13 +3,13 @@
 A watcher that reads silence as a fault needs this: on 2026-12-25, a Friday, no institutional
 mail came and the quiet check called working collection broken.
 
-Lunar holidays come from a table, so years outside it know only the fixed dates. Temporary
-holidays the government names at short notice are not known here; add them to ``_ONE_OFF``.
-An organisation's own days off belong to the node: ``~/.config/autophagy/days-off.txt``, one ISO
-date per line, ``#`` starts a comment.
+Lunar holidays come from a table, so years outside it know only the fixed dates. An organisation's
+own days off, and temporary holidays the government names at short notice, go to the node's
+``~/.config/autophagy/days-off.txt`` without a release: one ISO date per line, ``#`` starts a comment.
 """
 from __future__ import annotations
 
+import sys
 from collections import Counter
 from datetime import date, timedelta
 from functools import cache
@@ -35,7 +35,7 @@ _LUNAR: Final = {
 _PLAIN: Final = ((1, 1), (6, 6))
 #: 삼일절·노동절·어린이날·제헌절·광복절·개천절·한글날·성탄절: a weekend moves them to a weekday.
 _SUBSTITUTED: Final = ((3, 1), (5, 1), (5, 5), (7, 17), (8, 15), (10, 3), (10, 9), (12, 25))
-#: Election days fixed by the term of office, and temporary holidays.
+#: Election days fixed by the term of office.
 _ONE_OFF: Final = frozenset({
     date(2026, 6, 3), date(2028, 4, 12), date(2030, 3, 27), date(2030, 6, 12),
     date(2032, 4, 14), date(2034, 5, 31), date(2035, 3, 28),
@@ -64,14 +64,20 @@ def _holidays(year: int) -> frozenset[date]:
     return frozenset(taken)
 
 
-def _own_days_off(home: Path) -> set[str]:
+def _own_days_off(home: Path) -> set[date]:
     try:
         lines = (home / DAYS_OFF_FILE).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return set()  # no list: at worst a quiet day off is reported, never a fault hidden
-    return {line.partition("#")[0].strip() for line in lines}
+    days: set[date] = set()
+    for entry in filter(None, (line.partition("#")[0].strip() for line in lines)):
+        try:
+            days.add(date.fromisoformat(entry))
+        except ValueError:
+            print(f"DAYS-OFF-INVALID: {DAYS_OFF_FILE} 의 날짜를 읽을 수 없어 넘깁니다: {entry!r}", file=sys.stderr)
+    return days
 
 
 def is_workday(day: date, home: Path) -> bool:
     return (day.weekday() < 5 and day not in _holidays(day.year) and day not in _ONE_OFF
-            and day.isoformat() not in _own_days_off(home))
+            and day not in _own_days_off(home))
