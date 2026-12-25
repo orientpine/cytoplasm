@@ -6,8 +6,8 @@ skips the tick), and ``--now`` is YooDori's on-request collection that waits for
 
 Every tick returns the real collection result (a failure prints one masked line and exits 1;
 the timer runner owns failure counting). Successful zero-new-mail results are kept privately
-in ``~/.local/state/autophagy/mail-sync/collection.json`` for doctor scheduled-jobs; only weekday 09:00-19:59
-KST ticks advance that quiet count, so evenings and weekends never raise it. The retired
+in ``~/.local/state/autophagy/mail-sync/collection.json`` for doctor scheduled-jobs; only workday 09:00-19:59
+KST ticks advance that quiet count, so evenings, weekends and public holidays never raise it. The retired
 watch-failure ledger is neither read nor updated.
 
 Issue #251: with the released ``mail-user-folders`` switch on, every collection also takes the
@@ -192,8 +192,18 @@ def _now() -> datetime:
     return datetime.now(KST)
 
 
-def _workday(moment: datetime) -> bool:
-    return moment.weekday() < 5 and 9 <= moment.hour < 20
+def _workday(moment: datetime, home: Path) -> bool:
+    """Neither a weekend nor a Korean public holiday; the release tree holds the calendar."""
+    root = str(_live_module("mail_runtime").repo_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from automation.kr_workday import is_workday
+    except ImportError:
+        # A code tree older than this copy has no calendar: weekends only, as before.
+        print("KR-WORKDAY-UNAVAILABLE: 공휴일 모듈이 없어 주말만 뺍니다", file=sys.stderr)
+        return moment.weekday() < 5
+    return is_workday(moment.date(), home)
 
 
 def collection_lock(wait_seconds: float):
@@ -282,9 +292,9 @@ def _record_collection(home: Path, collected: bool, new: int | None, newest: str
     seen = previous.get("newest_mail") if isinstance(previous.get("newest_mail"), str) else None
     moved = newest is not None and seen is not None and newest > seen
     local = now.astimezone(KST)
-    if local.weekday() >= 5 or (collected and (new != 0 or moved)):
-        streak = 0  # a weekend or new mail starts over; Friday's count never alarms on Monday
-    elif collected and _workday(local):
+    if not _workday(local, home) or (collected and (new != 0 or moved)):
+        streak = 0  # a day off or new mail starts over; Friday's count never alarms on Monday
+    elif collected and 9 <= local.hour < 20:
         streak += 1
     payload = {"last_run_at": now.isoformat(), "last_status": "ok" if collected else "error",
                "new_mails": new, "zero_weekday_streak": streak, "newest_mail": newest or seen}
