@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+import unit_node
 
 from automation.yoodori_gate import yoodori_read_gate as gate
 
@@ -24,10 +25,10 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-@pytest.mark.parametrize("query", [[], ["two", "words"]])
+@pytest.mark.parametrize("query", [[], ["two", "words"], ["calendar", "-", "call"]])
 def test_read_only_selection(config, query):
     argv = ["/usr/bin/python3", str(gate.LIVE / "calendar/scripts/calendar_cli.py"), "list", "--days", "7"]
-    tail = ["--query", "two words"] if query else []
+    tail = ["--query", " ".join(query)] if query else []
     assert gate.build(READ + query) == ("calendar", argv + ["--calendar", CAL] + tail, gate.HOME)
     config.unlink()
     assert gate.build(READ[:2] + query) == ("calendar", argv + tail, gate.HOME)
@@ -85,7 +86,8 @@ def test_unknown_alias_is_not_echoed(config, monkeypatch, capsys):
 
 @pytest.mark.parametrize("tail", [["--cal"], ["--cal", "blue", "--cal", "amber"], ["q", "--cal", "blue"],
                                   ["--cal=blue"], ["q", "--cal=blue"], ["q --cal=blue"], ["--calendar", "blue"],
-                                  ["--cal", "blue", "--cal=amber"]])
+                                  ["--cal", "blue", "--cal=amber"], ["q", "--CAL=blue"], ["--Cal", "blue"],
+                                  ["q", "-cal", "blue"], ["q", "--ca=blue"]])
 def test_invalid_selector_never_falls_back(config, tail):
     with pytest.raises(gate.Refused):
         gate.build(READ[:2] + tail)
@@ -127,7 +129,8 @@ def test_only_the_footer_field_is_renamed(config, monkeypatch, capsys):
     gws.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(items)}\nEOF\n")
     gws.chmod(0o700)
     monkeypatch.setattr(gate, "LIVE", Path(__file__).resolve().parents[2] / "skills")
-    monkeypatch.setattr(gate, "ENV", {**gate.ENV, "HOME": str(gate.HOME), "CALENDAR_GWS_BIN": str(gws)})
+    monkeypatch.setattr(gate, "ENV", {**unit_node.env(), **gate.ENV, "HOME": str(gate.HOME),
+                                      "CALENDAR_GWS_BIN": str(gws)})
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "calendar 7 --cal blue")
     assert gate.main() == 0
     assert capsys.readouterr().out == (

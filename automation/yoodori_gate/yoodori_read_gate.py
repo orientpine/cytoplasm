@@ -936,7 +936,7 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         selected = query[:1] == ["--cal"]
         # Any other selector spelling would become query text and silently read the primary calendar.
         if (selected and len(query) < 2) or any(
-                word.startswith("--cal") for word in " ".join(query[selected:]).split()):
+                re.match("--?ca", word, re.IGNORECASE) for word in " ".join(query[selected:]).split()):
             raise CalendarRefused("calendar needs <days> --cal <alias> [query...]")
         if selected:
             argv += ["--calendar", _calendar_id(query[1])]
