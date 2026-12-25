@@ -279,6 +279,8 @@ embedding과 Qdrant는 재빌드하거나 재기동하지 않는다. embedding �
 - 없음 / MAJOR 면 거부되는 것·오류 문자열·조치
 ```
 
+노트 첫 줄(`# …`)은 적용 안내로 형에게 그대로 간다. 옛 도리 이름(유돌·수돌·옥돌·무돌·공돌·금돌, `yoodori` 등)을 쓰지 말고 짱돌로, `yoodori-gate` 같은 기능 이름은 문지기로 쓴다.
+
 `release.sh --notes-file <초안>` 이 초안을 `~/.hermes/release-notes/<sha>.md` 에 두고, ✅ 뒤 태그를 자른
 같은 단계에서 `ensure_release_note` 가 초안 아래에 `## 포함된 PR (<직전 태그> 이후)` 와
 `## 업데이트 신뢰키`(지문)를 붙여 Release 를 만들고 `update-trust.pub` 를 첨부한 뒤 다시 읽어 확인한다.
