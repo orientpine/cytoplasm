@@ -933,9 +933,12 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         argv = [py, str(LIVE / "calendar/scripts/calendar_cli.py"), "list", "--days",
                 _int(args[0], 1, CALENDAR_MAX_DAYS)]
         query = args[1:]
-        if "--cal" in query:
-            if len(query) < 2 or query[0] != "--cal" or "--cal" in query[1:]:
-                raise CalendarRefused("calendar needs <days> --cal <alias> [query...]")
+        selected = query[:1] == ["--cal"]
+        # Any other selector spelling would become query text and silently read the primary calendar.
+        if (selected and len(query) < 2) or any(
+                word.startswith("--cal") for word in " ".join(query[selected:]).split()):
+            raise CalendarRefused("calendar needs <days> --cal <alias> [query...]")
+        if selected:
             argv += ["--calendar", _calendar_id(query[1])]
             query = query[2:]
         if query:
@@ -1208,11 +1211,14 @@ def main() -> int:
                 # list echoes the id in LISTED; even a truncated provider error can disclose it.
                 result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=TIMEOUT,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-                rc = result.returncode
+                # Only the footer's own field: a short id also occurs inside event ids and titles.
+                events, footer, rest = result.stdout.decode("utf-8").rpartition(
+                    f" calendar={argv[6]} days={argv[4]}\n")
+                rc = result.returncode or int(not footer or bool(rest))
                 if rc:
                     sys.stderr.write("calendar read failed\n")
                 else:
-                    sys.stdout.write(result.stdout.decode("utf-8").replace(argv[6], words[3]))
+                    sys.stdout.write(f"{events} calendar={words[3]} days={argv[4]}\n")
             else:
                 rc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=TIMEOUT, check=False).returncode
     except (Refused, yoodori_jobs.JobRefused) as exc:

@@ -33,13 +33,18 @@ def test_read_only_selection(config, query):
     assert gate.build(READ[:2] + query) == ("calendar", argv + tail, gate.HOME)
 
 
-@pytest.mark.parametrize("problem", ["missing", "link", "fifo", "directory", "mode", "owner",
-                                     "broken", "duplicate", "invalid-key", "invalid-value", "array"])
-def test_untrusted_file_discloses_nothing(config, monkeypatch, problem):
+@pytest.mark.parametrize(("problem", "reason"), [
+    ("missing", "missing"), ("link", "unsafe"), ("parent-link", "unsafe"), ("fifo", "unsafe"),
+    ("directory", "unsafe"), ("mode", "unsafe"), ("owner", "unsafe"), ("broken", "invalid"),
+    ("duplicate", "invalid"), ("invalid-key", "invalid"), ("invalid-value", "invalid"), ("array", "invalid"),
+    ("empty", "invalid"), ("alias-is-id", "invalid"), ("oversized", "invalid")])
+def test_untrusted_file_discloses_nothing(config, monkeypatch, problem, reason):
     if problem == "missing":
         config.unlink()
     elif problem == "link":
         config.symlink_to(config.rename(config.with_suffix(".real")))
+    elif problem == "parent-link":
+        config.parent.symlink_to(config.parent.rename(config.parent.with_suffix(".real")))
     elif problem in {"fifo", "directory"}:
         config.unlink()
         os.mkfifo(config) if problem == "fifo" else config.mkdir()
@@ -51,11 +56,20 @@ def test_untrusted_file_discloses_nothing(config, monkeypatch, problem):
         config.write_text({"broken": CAL, "duplicate": '{"blue":"a","blue":"b"}',
                            "invalid-key": json.dumps({"blue": CAL, CAL: "x"}),
                            "invalid-value": json.dumps({"blue": CAL, "other": None}),
-                           "array": "[]"}[problem])
+                           "array": "[]",
+                           "empty": "{}",
+                           "alias-is-id": json.dumps({"blue": CAL, "amber": "blue"}),
+                           # Valid apart from its size: one byte over the 64 KiB limit.
+                           "oversized": json.dumps({"blue": CAL}).ljust(65537)}[problem])
     with pytest.raises(gate.Refused) as exc:
         gate.build(READ)
-    assert "available: none" in str(exc.value)
+    assert str(exc.value).startswith(reason) and "available: none" in str(exc.value)
     assert CAL not in str(exc.value) and "blue" not in str(exc.value)
+
+
+def test_file_at_the_size_limit_is_read(config):
+    config.write_text(json.dumps({"blue": CAL}).ljust(65536))
+    assert gate.build(READ)[1][-1] == CAL
 
 
 def test_unknown_alias_is_not_echoed(config, monkeypatch, capsys):
@@ -66,7 +80,9 @@ def test_unknown_alias_is_not_echoed(config, monkeypatch, capsys):
     assert "@" not in error + gate.LOG.read_text()
 
 
-@pytest.mark.parametrize("tail", [["--cal"], ["--cal", "blue", "--cal", "amber"], ["q", "--cal", "blue"]])
+@pytest.mark.parametrize("tail", [["--cal"], ["--cal", "blue", "--cal", "amber"], ["q", "--cal", "blue"],
+                                  ["--cal=blue"], ["q", "--cal=blue"], ["q --cal=blue"], ["--calendar", "blue"],
+                                  ["--cal", "blue", "--cal=amber"]])
 def test_invalid_selector_never_falls_back(config, tail):
     with pytest.raises(gate.Refused):
         gate.build(READ[:2] + tail)
@@ -97,3 +113,31 @@ def test_gate_masks_skill_footer_and_diagnostics(config, monkeypatch, capsys, rc
         assert not out and err
     else:
         assert "EVENT id=abc" in out and "calendar=blue" in out
+
+
+def test_only_the_footer_field_is_renamed(config, monkeypatch, capsys):
+    """The real skill over a synthetic gws, so a change of its footer format fails here."""
+    config.write_text(json.dumps({"blue": "primary"}))
+    gws = gate.HOME / "gws"
+    title = "primary review calendar=primary days=7"
+    items = {"items": [{"id": "primary1", "summary": title, "start": {"date": "2030-01-02"}}]}
+    gws.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(items)}\nEOF\n")
+    gws.chmod(0o700)
+    monkeypatch.setattr(gate, "LIVE", Path(__file__).resolve().parents[2] / "skills")
+    monkeypatch.setattr(gate, "ENV", {**gate.ENV, "HOME": str(gate.HOME), "CALENDAR_GWS_BIN": str(gws)})
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "calendar 7 --cal blue")
+    assert gate.main() == 0
+    assert capsys.readouterr().out == (
+        f"EVENT id=primary1 start=2030-01-02 summary={title}\nLISTED n=1 calendar=blue days=7\n")
+
+
+@pytest.mark.parametrize("output", [f"LISTED calendar={CAL}", f"LISTED n=0 calendar={CAL} days=7\n{CAL}"])
+def test_unexpected_footer_is_not_printed(config, monkeypatch, capsys, output):
+    monkeypatch.setattr(gate, "LIVE", gate.HOME)
+    script = gate.HOME / "calendar/scripts/calendar_cli.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(f"print({output!r})\n")
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "calendar 7 --cal blue")
+    assert gate.main() == 1
+    out, err = capsys.readouterr()
+    assert not out and err == "calendar read failed\n"
