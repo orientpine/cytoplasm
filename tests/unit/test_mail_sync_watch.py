@@ -192,6 +192,39 @@ def test_a_store_that_stays_put_still_fails_doctor(tmp_path: Path, monkeypatch, 
     assert _streak() == 36 and [c.name for c in checks] == ["mail-sync-quiet"]
 
 
+def test_a_public_holiday_on_a_weekday_never_opens_the_quiet_fault(tmp_path: Path, monkeypatch, capsys) -> None:
+    from automation.doctor import scheduled
+
+    def quiet() -> list[str]:
+        return [c.name for c in scheduled.observe(tmp_path, _REPO, lambda *_a: (0, ""), watch._now())]
+
+    def at(*moment: int) -> None:
+        monkeypatch.setattr(watch, "_now", lambda: watch.datetime(*moment, tzinfo=watch.KST))
+
+    # Given: a Thursday that was quiet past the threshold.
+    at(2026, 12, 24, 19, 0)
+    _ticks(monkeypatch, capsys, [_ok(0, "2026-12-24T09:00:00")] * 36)
+    assert quiet() == ["mail-sync-quiet"]
+    # When: Christmas, a Friday, begins; doctor runs before the first tick, then nothing arrives all day.
+    at(2026, 12, 25, 15, 11)
+    assert quiet() == []
+    _ticks(monkeypatch, capsys, [_ok(0, "2026-12-24T09:00:00")] * 37)
+    # Then: the day off counts nothing, and the next workday needs six quiet hours of its own.
+    assert _streak() == 0 and quiet() == []
+    at(2026, 12, 28, 14, 50)
+    _ticks(monkeypatch, capsys, [_ok(0, "2026-12-24T09:00:00")] * 35)
+    assert quiet() == []
+    _ticks(monkeypatch, capsys, [_ok(0, "2026-12-24T09:00:00")])
+    assert quiet() == ["mail-sync-quiet"]
+
+
+def test_a_code_tree_without_the_calendar_still_skips_weekends(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setitem(sys.modules, "automation.kr_workday", None)
+    assert watch._workday(watch.datetime(2026, 12, 25, 10, 0, tzinfo=watch.KST), tmp_path)
+    assert not watch._workday(watch.datetime(2026, 12, 26, 10, 0, tzinfo=watch.KST), tmp_path)
+    assert "KR-WORKDAY-UNAVAILABLE" in capsys.readouterr().err
+
+
 def test_the_tick_hands_its_held_lock_to_the_wrapper(tmp_path: Path, monkeypatch) -> None:
     # Given: the wrapper takes the collection lock itself, so the tick must not make it wait on the tick.
     child = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('w', sys.argv[1]);"

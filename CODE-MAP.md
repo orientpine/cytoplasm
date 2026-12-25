@@ -71,7 +71,8 @@ Hermes 실행 파일·게이트웨이·무멘션 응답 및 운영자 peer 진�
 헬스체크의 게이트웨이 둘·peer 채널 무시·자가 스킬 루트·report-hub 셋도 카탈로그에서 제거했다.
 미러 지연·허용 목록·워처 래퍼 드리프트는 `확인`(사건·수리 없음), dirty·ahead는 기존 FAIL이다.
 현재 릴리스 카드의 동일 HEAD·지문 갱신 표면을 읽었을 때만 `갱신 대기`로 표시한다.
-평일 메일 수집 0건·mailon 런타임 드리프트와 공급망 리마인더 실패는 doctor `scheduled-jobs`가 읽는다.
+근무일 메일 수집 0건·mailon 런타임 드리프트와 공급망 리마인더 실패는 doctor `scheduled-jobs`가 읽는다.
+근무일(주말·공휴일·대체공휴일·선거일·노드 `~/.config/autophagy/days-off.txt` 제외)은 `automation/kr_workday.py` 한 곳이 정한다.
 런타임 래퍼는 옛 `watch-failure` 장부를 쓰거나 읽지 않는다(과거 증적 재생용 모듈·기존 파일은 보존).
 새 프로브는 계속 카탈로그 끝에만 붙인다. 통지 경로 변경(Q252)은 별도 PR이다.
 
