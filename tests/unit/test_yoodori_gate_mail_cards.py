@@ -72,8 +72,23 @@ def test_older_records_count_and_a_missing_drafts_directory_is_an_error(drafts: 
         gate.mail_cards(drafts.parent / "nowhere", legacy, "1")
 
 
-def test_a_broken_record_is_named_and_a_missing_one_is_absent(drafts: Path) -> None:
-    (drafts / "aaaaa4.json").write_text("{", encoding="utf-8")
+@pytest.mark.parametrize("count", ["1", "500"])
+def test_a_count_goes_through_the_forced_command(drafts: Path, monkeypatch, capsys, count: str) -> None:
+    monkeypatch.setattr(gate, "MAIL_DRAFTS", drafts)
+    monkeypatch.setattr(gate, "LEGACY_MAIL_DRAFTS", drafts.parent / "legacy")
+    monkeypatch.setattr(gate, "_log", lambda *a: None)
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", shlex.join(["mail-cards", count]))
+    assert gate.main() == 0
+    ids = [card["id"] for card in json.loads(capsys.readouterr().out)["cards"]]
+    assert ids == (["aaaaa1", "aaaaa3"] if count == "1" else ["aaaaa1", "aaaaa2", "aaaaa3"])
+
+
+@pytest.mark.parametrize("broken", [
+    "{", "[]", '{"status": null, "created": "2026-12-01T00:00:00Z"}', '{"status": "pending"}',
+    '{"status": "pending", "created": "2026-12-01T00:00:00Z", "failed_attempts": "two"}',
+])
+def test_a_broken_record_is_named_and_a_missing_one_is_absent(drafts: Path, broken: str) -> None:
+    (drafts / "aaaaa4.json").write_text(broken, encoding="utf-8")
     assert _cards(drafts, "aaaaa4") == [{"id": "aaaaa4", "status": "unreadable", "created": ""}]
     assert "aaaaa4" in [card["id"] for card in _cards(drafts, "1")]
     assert _cards(drafts, "bbbbbb") == []

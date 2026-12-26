@@ -1073,19 +1073,21 @@ def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
             continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            card = {"id": path.stem, "status": str(record["status"]), "created": str(record["created"])}
+            status, created = record["status"], record["created"]
+            failed = int(record.get("failed_attempts") or 0)
+            if not (isinstance(status, str) and isinstance(created, str)):
+                raise TypeError("status and created are text")
         except FileNotFoundError:
             continue
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             cards.append({"id": path.stem, "status": "unreadable", "created": ""})
             continue
-        retry_at = str(record.get("next_attempt_at") or "") if card["status"] == "pending" else ""
-        if retry_at:
-            card["status"] = "retrying"
-        cards.append({**card, "subject": str(record.get("subject") or ""),
+        retry_at = str(record.get("next_attempt_at") or "") if status == "pending" else ""
+        cards.append({"id": path.stem, "status": "retrying" if retry_at else status, "created": created,
+                      "subject": str(record.get("subject") or ""),
                       "channel_id": str(record.get("channel_id") or ""),
                       "message_id": str(record.get("message_id") or ""),
-                      "failed_attempts": int(record.get("failed_attempts") or 0), "next_attempt_at": retry_at})
+                      "failed_attempts": failed, "next_attempt_at": retry_at})
     cards.sort(key=lambda card: card["created"])
     waiting = [card for card in cards if card["status"] in {"pending", "retrying", "unreadable"}]
     recent = cards if single else cards[-int(which):]
