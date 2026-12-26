@@ -25,6 +25,8 @@ def test_daily_post_is_bounded_counts_all_kinds_and_hides_links(tmp_path):
     assert len(lines) <= 8
     assert "2026-10-18" in lines[0] and f"총 {3 * len(kinds)}건" in lines[0]
     assert all(f"{label} 3" in lines[1] for label in auto_write.KINDS.values())
+    titles = [line for line in lines if line.startswith("- ")]
+    assert f"외 {3 * len(kinds) - len(titles)}건" in lines[-1]
     assert "discord.com" not in sent[0]
     assert "https://" in (tmp_path / "ledger.jsonl").read_text()
 
@@ -43,3 +45,4 @@ def test_empty_day_is_silent_and_failed_send_does_not_advance(tmp_path):
     assert not (tmp_path / "summary.json").exists()
     assert auto_write.summarize(now, root=tmp_path, send=lambda text: sent.append(text) or True)
     assert len(sent) == 1
+    assert "외 " not in sent[0]

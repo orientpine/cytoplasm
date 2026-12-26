@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,9 +23,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import triage_cli  # noqa: E402
 import triage_confirm  # noqa: E402
+import triage_core  # noqa: E402
 import triage_gate  # noqa: E402
 import triage_mode  # noqa: E402
 import triage_store  # noqa: E402
+from gmail_approval_models import ApprovalAlreadyConsumedError  # noqa: E402
+from automation.yoodori_gate import yoodori_read_gate  # noqa: E402
 from test_mail_compose_gate import (  # noqa: E402
     MESSAGE_ID,
     OWNER_ID,
@@ -153,3 +157,97 @@ def test_the_watch_tick_tells_the_owner_and_fails(
     assert rc == 0
     assert notices == []
     assert f"RETRY-WAIT draft={failing['id']}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("failure", "state"), [
+    (triage_gate.GateError("Gmail 발송에 실패했습니다. 재승인이 필요합니다", 6), "approved"),
+    (subprocess.TimeoutExpired("gws", 60), "approved"),
+    (None, "retrying"),
+])
+def test_an_approved_card_that_did_not_go_out_never_reads_as_waiting_for_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception | None, state: str,
+) -> None:
+    # Given: an approved draft whose send raises without touching the record, or (None) records its own retry
+    drafts = tmp_path / "gate" / "drafts"
+    draft = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
+    triage_mode.write_json(drafts / f"{draft['id']}.json", draft)
+
+    def execute(current: dict, approval: triage_gate.Approval) -> None:
+        if failure is not None:
+            raise failure
+        triage_gate.execute_draft(current, approval)
+
+    pressed: set[str] = set()  # the owner's reactions on the card; the real resolver reads them
+
+    monkeypatch.delenv("E2E_TEST_MODE", raising=False)
+    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [_stored(tmp_path, draft["id"])])
+    monkeypatch.setattr(triage_cli.mail_preflight, "guarded_execute_draft", execute)
+    monkeypatch.setattr(triage_confirm, "owner_id", lambda: OWNER_ID)
+    monkeypatch.setattr(triage_confirm, "_api", lambda _method, _path, _payload=None: {
+        "id": MESSAGE_ID, "content": f"draft sha256:{draft['sha256']}"})
+    monkeypatch.setattr(triage_confirm, "_reaction_users",
+                        lambda _c, _m, emoji: [{"id": OWNER_ID, "bot": False}] if emoji in pressed else [])
+    monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
+    monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
+    monkeypatch.setattr(triage_confirm, "notify_result", lambda *_a, **_k: None)
+
+    def answered() -> str:
+        return yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", draft["id"])["cards"][0]["status"]
+
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert answered() == "pending"
+    # When: the owner presses ✅ and the watch tick tries the send
+    pressed.add(triage_confirm.APPROVE_EMOJI)
+    assert triage_cli.cmd_watch(argparse.Namespace()) == (1 if isinstance(failure, subprocess.TimeoutExpired) else 6)
+    # Then: the card is answered as approved, and the approval still fits the draft
+    assert answered() == state
+    assert triage_core.draft_sha256(_stored(tmp_path, draft["id"])) == draft["sha256"]
+    # And when: he takes the ✅ back, it waits for him again
+    pressed.clear()
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert answered() == "pending"
+
+
+@pytest.mark.parametrize("broken", [
+    subprocess.TimeoutExpired("gws", 60),
+    ApprovalAlreadyConsumedError(),
+    OSError("network is unreachable"),
+])
+def test_one_send_that_breaks_unexpectedly_does_not_keep_the_next_card_from_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], broken: Exception,
+) -> None:
+    # Given: two approved cards, the first of which breaks in a way that is no GateError
+    drafts = tmp_path / "gate" / "drafts"
+    first = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
+    second = {**first, "id": "def456"}
+    for draft in (first, second):
+        triage_mode.write_json(drafts / f"{draft['id']}.json", draft)
+    notices: list[str] = []
+
+    def execute(current: dict, _approval: triage_gate.Approval) -> None:
+        if current["id"] == first["id"]:
+            raise broken
+        raise triage_gate.GateError("발송 거부", 6)
+
+    monkeypatch.delenv("E2E_TEST_MODE", raising=False)
+    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [_stored(tmp_path, d["id"]) for d in (first, second)])
+    monkeypatch.setattr(triage_cli.mail_preflight, "guarded_execute_draft", execute)
+    monkeypatch.setattr(triage_confirm, "owner_id", lambda: OWNER_ID)
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: triage_confirm.APPROVE_EMOJI)
+    monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
+    monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
+    monkeypatch.setattr(triage_confirm, "notify_result", lambda d, *_a, **_k: notices.append(d["id"]))
+    # When: the watch tick runs
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 6
+    # Then: both read as approved, the tick names the broken one, and only the ordinary failure is told to the owner
+    cards = yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", "10")["cards"]
+    assert {card["id"]: card["status"] for card in cards} == {first["id"]: "approved", second["id"]: "approved"}
+    assert f"SEND-ERROR draft={first['id']} {type(broken).__name__}" in capsys.readouterr().err
+    assert notices == [second["id"]]
+    # And when: the next tick cannot verify a card, what it recorded stays
+    def unverifiable(_draft: dict) -> str:
+        raise triage_gate.GateError("승인 리액션 응답이 유효하지 않음 — 거부", 1)
+
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", unverifiable)
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", first["id"])["cards"][0]["status"] == "approved"

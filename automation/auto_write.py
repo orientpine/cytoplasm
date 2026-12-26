@@ -122,7 +122,8 @@ def summary_text(rows: list[dict[str, str]], *, day: str | None = None) -> str:
         title = re.sub(r"https?://\S+|discord\.com/\S+", "", row["path"])
         title = Path(" ".join(title.split()).strip(" ·")).name.removesuffix(".md")
         lines.append(f"- {title[:60] or KINDS[row['kind']]}")
-    lines.append("자세한 건 짱돌에게 물어보면 올려요")
+    more = f"외 {len(recent) - 5}건 · " if len(recent) > 5 else ""
+    lines.append(f"{more}자세한 건 짱돌에게 물어보면 올려요")
     return "\n".join(lines)
 
 

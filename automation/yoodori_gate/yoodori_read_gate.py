@@ -32,6 +32,8 @@ LIVE = Path("/srv/autophagy-skills/live")
 RELEASE = Path("/srv/autophagy-agent-current")
 LOG = HOME / ".local/state/yoodori-gate.log"
 MAIL_DRAFTS = HOME / ".hermes/mail-triage/drafts"
+#: Older records the mail skill still reads (triage_gate._legacy_drafts_dir).
+LEGACY_MAIL_DRAFTS = HOME / "mail/triage-drafts"
 TIMEOUT = 150
 ENV = {
     "HOME": str(HOME),
@@ -193,6 +195,12 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          "Digest ledger: digest-items [--run <n>] (the newest digest run's cards, or run n: no, uid, category,\n"
          "  flags, subject; read-only; each card shows its reply key). digest-handled <reply key> marks one 회신 필요 digest card ✅ 처리됨 (a mail\n"
          "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
+         f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
+         "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner,\n"
+         "  approved = he pressed ✅ and no send is confirmed (being sent, failed, or gone out unrecorded: look in the\n"
+         "  sent mailbox before saying it did not go out), retrying = the same with a next\n"
+         "  attempt at next_attempt_at; while sending is stopped (mail mode not full-go) a press is not read\n"
+         "  and stays pending, and no retry runs).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -888,6 +896,10 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         if len(args) != 1 or _RELEASE_TAG.fullmatch(args[0]) is None:
             raise Refused("release-notes needs <vX.Y.Z>")
         return name, args, HOME
+    if name == "mail-cards":
+        if len(args) != 1:
+            raise Refused("mail-cards needs exactly <n> or <draft id>")
+        return name, [args[0] if _DRAFT_ID.fullmatch(args[0]) else _int(args[0], 1, LIST_MAX)], HOME
     if name == "plaud-written":
         if len(args) != 1:
             raise Refused("plaud-written needs exactly <n>")
@@ -1049,6 +1061,48 @@ def plaud_written(home: Path, count: int) -> dict:
     return {"status": "ok", "notes": notes[-count:]}
 
 
+def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
+    """The state of the owner's mail cards as their draft records hold it, never from a card's reactions or its post.
+
+    Between 2026-12-19 and 12-24 cards already sent or cancelled were reported to the owner as waiting, from memory. A record that
+    cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card, and a missing drafts
+    directory raises. A card stays ``pending`` in its record until its send is confirmed, also after the owner's ✅; it is not waiting
+    for him then, so it is answered as ``retrying`` with its next attempt (mail_send_retry.after_failure) or else as ``approved``
+    (triage_cli._record_approval_seen).
+    """
+    single = _DRAFT_ID.fullmatch(which) is not None
+    cards = []
+    for path in [*drafts.iterdir(), *legacy.glob("*.json")]:
+        if path.suffix != ".json" or (single and path.stem != which):
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            status, created = record["status"], record["created"]
+            failed = int(record.get("failed_attempts") or 0)
+            if not (isinstance(status, str) and isinstance(created, str)):
+                raise TypeError("status and created are text")
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            cards.append({"id": path.stem, "status": "unreadable", "created": ""})
+            continue
+        approved = status == "pending" and bool(record.get("approval_seen_at"))
+        retry_at = str(record.get("next_attempt_at") or "") if approved else ""
+        if approved:
+            status = "retrying" if retry_at else "approved"
+        inherited = record.get("reply_inherit")  # a Gmail reply keeps its subject there (triage_core.shown)
+        subject = inherited.get("subject") if isinstance(inherited, dict) else None
+        cards.append({"id": path.stem, "status": status, "created": created,
+                      "subject": str(subject or record.get("subject") or ""),
+                      "channel_id": str(record.get("channel_id") or ""),
+                      "message_id": str(record.get("message_id") or ""),
+                      "failed_attempts": failed, "next_attempt_at": retry_at})
+    cards.sort(key=lambda card: card["created"])
+    waiting = [card for card in cards if card["status"] in {"pending", "approved", "retrying", "unreadable"}]
+    recent = cards if single else cards[-int(which):]
+    return {"status": "ok", "cards": [*(card for card in waiting if card not in recent), *recent]}
+
+
 def _switched(kind: str) -> bool:
     """Unreadable or malformed node settings keep the card path."""
     try:
@@ -1167,6 +1221,9 @@ def main() -> int:
             rc = run_job(job)
         elif name == "release-notes":
             print(release_notes(argv[0]))
+            rc = 0
+        elif name == "mail-cards":
+            print(json.dumps(mail_cards(MAIL_DRAFTS, LEGACY_MAIL_DRAFTS, argv[0]), ensure_ascii=False))
             rc = 0
         elif name == "plaud-written":
             print(json.dumps(plaud_written(HOME, int(argv[0])), ensure_ascii=False))

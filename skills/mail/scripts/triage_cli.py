@@ -28,6 +28,7 @@ import argparse
 import importlib
 import json
 import os
+import subprocess
 import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -493,6 +494,30 @@ def _notify_sent(draft: dict, method: str) -> None:
               f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
 
 
+def _record_approval_seen(draft: dict, seen: bool) -> dict:
+    """The draft, its record saying whether the owner's ✅ is on the card, for whoever reads its state (``mail-cards``).
+
+    A send can fail without recording anything (Gmail, a preflight refusal, a timeout), and the record then still said
+    only ``pending``, as if he had not decided. Outside the draft hash; it changes neither the retries nor the approval.
+    Under the lease a withdrawal or cancellation takes; a card held by another process is noted on the next tick.
+    """
+    if bool(draft.get("approval_seen_at")) == seen:
+        return draft
+    mark = {"approval_seen_at": triage_core.utc_now()} if seen else {}
+    try:
+        with triage_approval.confirm_lease().hold(triage_approval.approval_key(draft)) as owned:
+            if not owned:
+                return draft
+            path = triage_gate._draft_path(draft["id"])
+            stored = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
+            if stored.get("status") == "pending":
+                stored.pop("approval_seen_at", None)
+                triage_gate.write_json(path, {**stored, **mark})
+    except (OSError, ValueError, triage_gate.GateError) as error:  # this note must never stop the send or the tick
+        print(f"APPROVAL-SEEN-FAIL draft={draft['id']} err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
+    return {**{key: value for key, value in draft.items() if key != "approval_seen_at"}, **mark}
+
+
 def _notify_failed(draft: dict, error: triage_gate.GateError) -> None:
     """Best-effort failure notice in the draft's approval thread; same rules as
     _notify_sent. The stored record carries the step and cause the send recorded."""
@@ -656,7 +681,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
         except triage_gate.GateError as error:
             if error.exit_code != 1:
                 raise
-            continue  # 승인 없음 → pending 유지, 발송 0건
+            continue  # 승인 확인 불가 → pending 유지, 발송 0건, 남긴 승인 기록도 그대로
         except OSError as error:  # 429/네트워크 등 일시 오류 — draft 단위 격리, 다음 tick 재시도
             print(f"REACTION-RETRY draft={draft['id']} "
                   f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
@@ -677,7 +702,9 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             print(f"CANCELLED draft={draft['id']} method=manual_reaction")
             continue
         if action != triage_confirm.APPROVE_EMOJI:
+            _record_approval_seen(draft, False)
             continue
+        draft = _record_approval_seen(draft, True)
         waiting = mail_send_retry.waiting_until(draft, datetime.now(UTC))
         if waiting:
             print(f"RETRY-WAIT draft={draft['id']} until={waiting}")
@@ -694,6 +721,14 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             _notify_failed(draft, error)
             print(f"SEND-FAILED draft={draft['id']} rc={error.exit_code} {error}",
                   file=sys.stderr)
+            continue
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            # Gmail's timeout, its refusal of an approval already used and a network error are no GateError and ended the
+            # tick before the cards after this one were read. The mail may have gone out. Still a failed tick and still no
+            # notice to the owner: they recur every tick.
+            failed_rc = max(failed_rc, 1)
+            print(f"SEND-ERROR draft={draft['id']} {type(error).__name__} "
+                  f"{triage_core.redact(str(error))[:160]}", file=sys.stderr)
             continue
         _notify_sent(draft, "manual_reaction")
         print(f"SENT draft={draft['id']} method=manual_reaction ref={ref}")
