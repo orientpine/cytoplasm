@@ -493,6 +493,20 @@ def _notify_sent(draft: dict, method: str) -> None:
               f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
 
 
+def _mark_approved_send_failed(draft: dict) -> None:
+    """The owner pressed ✅ and the send failed: say so on a record that still reads ``pending``.
+
+    Gmail and the preflight refuse without recording anything, so such a card looked undecided to whoever read its
+    state (the gate's ``mail-cards``). Outside the draft hash; it changes neither the retries nor the approval.
+    """
+    path = triage_gate._draft_path(draft["id"])
+    if path is None:
+        return
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    if stored.get("status") == "pending":
+        triage_gate.write_json(path, {**stored, "approved_send_failed_at": triage_core.utc_now()})
+
+
 def _notify_failed(draft: dict, error: triage_gate.GateError) -> None:
     """Best-effort failure notice in the draft's approval thread; same rules as
     _notify_sent. The stored record carries the step and cause the send recorded."""
@@ -691,6 +705,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             # An approved send that failed is a failed tick, told in the draft's own
             # thread; the other drafts still get their turn (2026-10-13).
             failed_rc = max(failed_rc, error.exit_code)
+            _mark_approved_send_failed(draft)
             _notify_failed(draft, error)
             print(f"SEND-FAILED draft={draft['id']} rc={error.exit_code} {error}",
                   file=sys.stderr)

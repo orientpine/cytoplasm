@@ -22,9 +22,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import triage_cli  # noqa: E402
 import triage_confirm  # noqa: E402
+import triage_core  # noqa: E402
 import triage_gate  # noqa: E402
 import triage_mode  # noqa: E402
 import triage_store  # noqa: E402
+from automation.yoodori_gate import yoodori_read_gate  # noqa: E402
 from test_mail_compose_gate import (  # noqa: E402
     MESSAGE_ID,
     OWNER_ID,
@@ -153,3 +155,37 @@ def test_the_watch_tick_tells_the_owner_and_fails(
     assert rc == 0
     assert notices == []
     assert f"RETRY-WAIT draft={failing['id']}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("records_itself", "state"), [(False, "send-failed"), (True, "retrying")])
+def test_a_failed_approved_send_no_longer_reads_as_waiting_for_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records_itself: bool, state: str,
+) -> None:
+    # Given: an approved draft; Gmail and the preflight raise without touching the record, MailOn records its retry
+    drafts = tmp_path / "gate" / "drafts"
+    draft = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
+    triage_mode.write_json(drafts / f"{draft['id']}.json", draft)
+
+    def execute(current: dict, approval: triage_gate.Approval) -> None:
+        if records_itself:
+            triage_gate.execute_draft(current, approval)
+        raise triage_gate.GateError("Gmail 발송에 실패했습니다. 재승인이 필요합니다", 6)
+
+    monkeypatch.delenv("E2E_TEST_MODE", raising=False)
+    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
+    monkeypatch.setattr(triage_cli.mail_preflight, "guarded_execute_draft", execute)
+    monkeypatch.setattr(triage_confirm, "owner_id", lambda: OWNER_ID)
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: triage_confirm.APPROVE_EMOJI)
+    monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
+    monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
+    monkeypatch.setattr(triage_confirm, "notify_result", lambda *_a, **_k: None)
+
+    def answered() -> str:
+        return yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", draft["id"])["cards"][0]["status"]
+
+    assert answered() == "pending"
+    # When: the watch tick tries the approved send
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 6
+    # Then: the card is answered as approved and failed, and the approval still fits the draft
+    assert answered() == state
+    assert triage_core.draft_sha256(_stored(tmp_path, draft["id"])) == draft["sha256"]
