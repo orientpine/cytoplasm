@@ -273,6 +273,27 @@ def request_thread_notice(kind: ApprovalKind, request: RequestThread) -> str:
         )
 
 
+#: What a request notice says under its title while its card waits, and once the thread took an end mark.
+_NOTICE_WAITING: Final = "**🔔 승인 대기**\n스레드에서 ✅ 실행 / ⛔ 취소"
+_NOTICE_ENDED: Final = MappingProxyType({
+    "✅": "**✅ 완료**", "⛔": "**⛔ 취소**", "💤": "**💤 실행 안 하고 닫음**", "❗": "**❗ 실패** · 스레드에서 확인",
+})
+
+
+def notice_in_state(text: str, mark: str) -> str | None:
+    """A request notice's text with its state line following the thread's ``mark``.
+
+    None for any other message a thread may hang on (the owner's own words, the digest's
+    card list, which ``digest_thread.refresh_notice`` keeps): only a known state is replaced.
+    """
+    title, _, body = text.strip().partition("\n")
+    known = body in {_NOTICE_WAITING, *_NOTICE_ENDED.values()} or body.startswith("🔔 승인 대기 · ")
+    wanted = _NOTICE_WAITING if mark == "🔔" else _NOTICE_ENDED.get(mark)
+    if not title.startswith("## ") or not known or wanted is None:
+        return None
+    return f"{title}\n{wanted}"
+
+
 #: Discord refuses message content over 2000 characters; the notice leaves room under it.
 NOTICE_LIMIT: Final = 1900
 _ZWSP: Final = "\u200b"

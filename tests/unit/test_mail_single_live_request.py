@@ -86,6 +86,8 @@ class FakeDiscord:
                 "id": parts[1], "type": 11, "name": self.threads[parts[1]],
                 "parent_id": AGENT_CHAT_CHANNEL,
             }
+        if method == "GET" and parts[1:3] == [AGENT_CHAT_CHANNEL, "messages"] and parts[3] in self.threads:
+            return {"content": "the owner's own request"}
         if method == "POST" and parts[-1] == "messages":
             self.post_channels.append(parts[1])
             self.posts += 1

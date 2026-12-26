@@ -440,11 +440,15 @@ def _apply_mark(thread_id: str, mark: str) -> bool:
             current = triage_confirm._api("GET", f"/channels/{thread_id}")
             if not isinstance(current, dict):
                 raise ValueError("thread is not an object")
+            origin_notice = triage_confirm._origin_notice()
+            # An older interop runtime has no mark_notice: the thread name still follows the card.
+            mark_notice = getattr(origin_notice, "mark_notice", None)
+            noted = mark_notice is None or mark_notice(triage_confirm._api, current, thread_id, mark)
             name = str(current.get("name") or "")
             archived = bool((current.get("thread_metadata") or {}).get("archived"))
-            wanted = triage_confirm._origin_notice().state_thread_name(name, mark) if name else name
+            wanted = origin_notice.state_thread_name(name, mark) if name else name
             if wanted == name and archived == closed:
-                return True
+                return noted
             if archived and wanted != name:  # Discord renames an archived thread only while reopening it
                 triage_confirm._api("PATCH", f"/channels/{thread_id}", {"name": wanted, "archived": False})
                 if closed:
@@ -462,7 +466,7 @@ def _apply_mark(thread_id: str, mark: str) -> bool:
     except Exception as error:  # noqa: BLE001 — a mark never costs the card or the result behind it
         print(f"THREAD-RENAME-FAIL thread={thread_id} err={type(error).__name__}", file=sys.stderr)
         return False
-    return True
+    return noted
 
 
 def resume_pending_mark(thread_id: str) -> bool:

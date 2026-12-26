@@ -37,6 +37,7 @@ def _compose_api(
             "type": 11, "name": name, "parent_id": AGENT_CHAT_CHANNEL, "guild_id": GUILD,
             "thread_metadata": {"archived": True},
         },
+        ("GET", f"/channels/{AGENT_CHAT_CHANNEL}/messages/{THREAD}"): {"content": "the owner's own request"},
         ("POST", f"/channels/{THREAD}/messages"): {"id": CARD},
         ("PATCH", f"/channels/{THREAD}"): {},
         **{
