@@ -23,6 +23,7 @@ sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "skills" / "mail" / "scripts"))
 
 import triage_digest_thread  # noqa: E402
+import triage_store  # noqa: E402
 import triage_transport  # noqa: E402
 
 from automation.interop import approval_surface, digest_thread  # noqa: E402
@@ -234,6 +235,26 @@ def test_only_a_card_inside_the_digest_thread_borrows_its_server(monkeypatch: py
     assert lines[2] == "- RE: 옛 DM 카드 · 카드 `1529000000000002001`"
     assert lines[3] == f"- [일정 카드](<https://discord.com/channels/{GUILD}/{THREAD}/1529000000000002002>)"
     assert lines[4] == f"- [RE: 메일 스레드 카드](<https://discord.com/channels/{own_guild}/{elsewhere}/1529000000000002003>)"
+
+
+def test_the_post_counts_the_mail_cards_of_every_run_in_its_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    db = tmp_path / "triage.db"
+    monkeypatch.setattr(triage_digest_thread.triage_gate, "db_path", lambda: db)
+    _surface_spy(monkeypatch)
+    for stamp, channels in (("2026-12-20T00:00:00+00:00", (THREAD, THREAD)), ("2026-12-20T04:00:00+00:00", (THREAD,)),
+                            ("2026-12-19T00:00:00+00:00", ("1529000000000000011",))):
+        triage_store.record_digest_run(db, stamp, [
+            {"item_no": number, "uid": f"{stamp}-{number}", "subject": "합성 공지", "sender_masked": "m",
+             "category": "spam", "flags": "", "summary": "s", "note": "", "recv_date": "", "channel_id": channel}
+            for number, channel in enumerate(channels, start=1)])
+    texts: list[str] = []
+    shared = SimpleNamespace(refresh_notice=lambda _thread, text, _api: texts.append(text))
+
+    triage_digest_thread._refresh_notices(shared, [_stored()], {THREAD: []})
+
+    assert texts[0].splitlines()[1:] == ["**✅ 승인 대기 없음**", "볼 메일 3건 (승인 아님)"]
 
 
 def test_one_threads_broken_list_does_not_stop_the_others(monkeypatch: pytest.MonkeyPatch,

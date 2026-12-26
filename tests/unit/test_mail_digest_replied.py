@@ -189,18 +189,18 @@ def test_unreplied_card_title_is_unchanged() -> None:
     assert _heading(_card(4, flags=())) == "### 4. s"
 
 
-def test_headers_split_mail_to_do_from_mail_already_answered() -> None:
+def test_headers_count_every_mail_and_say_how_many_are_answered() -> None:
     items = [_replied(1), _card(2), _card(3, flags=())]
     intro = triage_digest.thread_intro(items, kst_now=_NOV_14_0900).splitlines()[0]
     flat = triage_digest.render_digest_parts(items, kst_now=_NOV_14_0900)[0].splitlines()[1]
-    assert intro == "## 📬 09:00 다이제스트 · 할 일 2건 / 회신 완료 1건 (회신 필요 1)"
-    assert flat == "2026-11-14 09:00 KST · 할 일 2건 / 회신 완료 1건"
+    assert intro == "## 📬 09:00 다이제스트 · 볼 메일 3건 (승인 아님) · 회신 완료 1건 · 회신 필요 1건"
+    assert flat == "2026-11-14 09:00 KST · 볼 메일 3건 (승인 아님) · 회신 완료 1건"
 
 
-def test_all_answered_digest_has_nothing_to_do() -> None:
+def test_all_answered_digest_says_so() -> None:
     items = [_replied(1), _replied(2)]
     intro = triage_digest.thread_intro(items, kst_now=_NOV_14_0900).splitlines()[0]
-    assert intro == "## 📬 09:00 다이제스트 · 할 일 0건 / 회신 완료 2건"
+    assert intro == "## 📬 09:00 다이제스트 · 볼 메일 2건 (승인 아님) · 회신 완료 2건"
 
 
 def test_longest_replied_card_still_fits_one_discord_message() -> None:
@@ -225,7 +225,7 @@ def test_run_digest_puts_the_done_mark_on_the_answered_card(
     assert triage_digest.run_digest(limit=10, sync=False, dry_run=True) == 0
     out = capsys.readouterr().out
 
-    assert "KST · 할 일 1건 / 회신 완료 1건" in out
+    assert "KST · 볼 메일 2건 (승인 아님) · 회신 완료 1건" in out
     headings = [line for line in out.splitlines() if line.startswith("### ")]
     assert headings[0] == "### 1. FW: 수지분석 협조요청"
     assert headings[1].startswith("### 2. ✅ 회신 완료(10-14 08:06) · ")

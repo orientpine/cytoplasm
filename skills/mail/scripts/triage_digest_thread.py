@@ -309,7 +309,8 @@ def settle() -> None:
 
 
 def _refresh_notices(shared: ModuleType, threads: list, cards: dict[str, list[tuple[str, str, str, str]]]) -> None:
-    """Each thread's notice names its waiting cards with links (owner 2026-12-20 "앞으로 링크도 같이 줘")."""
+    """Each thread's notice names its waiting cards with links (owner 2026-12-20 "앞으로 링크도 같이 줘"),
+    then counts its mail cards in the words the thread's own headers use (owner 2026-12-26)."""
     surface = triage_approval._repo_module("approval_surface")
     if not (hasattr(surface, "WaitingCard") and hasattr(shared, "refresh_notice")):
         return  # an older interop runtime: its notice stays as posted
@@ -324,6 +325,9 @@ def _refresh_notices(shared: ModuleType, threads: list, cards: dict[str, list[tu
                 for label, channel, message, guild in cards[thread.channel_id]
             )
             text = surface.request_thread_notice(kind, _request(surface, _title(thread.day), waiting))
+            mails = triage_store.digest_thread_mail_count(triage_gate.db_path(), thread.channel_id)
+            if mails:
+                text += f"\n{triage_core.mail_count(mails)}"
             shared.refresh_notice(thread, text, triage_confirm._api)
         except Exception as error:  # noqa: BLE001 — one thread's list never stops the others
             print(f"DIGEST-NOTICE-FAIL thread={thread.channel_id} stage=notice err={type(error).__name__}",
