@@ -193,6 +193,8 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          "Digest ledger: digest-items [--run <n>] (the newest digest run's cards, or run n: no, uid, category,\n"
          "  flags, subject; read-only; each card shows its reply key). digest-handled <reply key> marks one 회신 필요 digest card ✅ 처리됨 (a mail\n"
          "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
+         f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
+         "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -888,6 +890,10 @@ def build(words: list[str]) -> tuple[str, list[str], Path]:
         if len(args) != 1 or _RELEASE_TAG.fullmatch(args[0]) is None:
             raise Refused("release-notes needs <vX.Y.Z>")
         return name, args, HOME
+    if name == "mail-cards":
+        if len(args) != 1:
+            raise Refused("mail-cards needs exactly <n> or <draft id>")
+        return name, [args[0] if _DRAFT_ID.fullmatch(args[0]) else _int(args[0], 1, LIST_MAX)], HOME
     if name == "plaud-written":
         if len(args) != 1:
             raise Refused("plaud-written needs exactly <n>")
@@ -1049,6 +1055,33 @@ def plaud_written(home: Path, count: int) -> dict:
     return {"status": "ok", "notes": notes[-count:]}
 
 
+def mail_cards(drafts: Path, which: str) -> dict:
+    """The state of the owner's mail cards as their draft records hold it, never from a card's reactions or its post.
+
+    Between 2026-12-19 and 12-24 cards already sent or cancelled were reported to the owner as waiting, from memory. A record that
+    cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card.
+    """
+    single = _DRAFT_ID.fullmatch(which) is not None
+    cards = []
+    for path in [drafts / f"{which}.json"] if single else drafts.glob("*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            card = {"id": path.stem, "status": str(record["status"]), "created": str(record["created"])}
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            cards.append({"id": path.stem, "status": "unreadable", "created": ""})
+            continue
+        cards.append({**card, "subject": str(record.get("subject") or ""),
+                      "channel_id": str(record.get("channel_id") or ""),
+                      "message_id": str(record.get("message_id") or ""),
+                      "failed_attempts": int(record.get("failed_attempts") or 0)})
+    cards.sort(key=lambda card: card["created"])
+    waiting = [card for card in cards if card["status"] in {"pending", "unreadable"}]
+    recent = cards if single else cards[-int(which):]
+    return {"status": "ok", "cards": [*(card for card in waiting if card not in recent), *recent]}
+
+
 def _switched(kind: str) -> bool:
     """Unreadable or malformed node settings keep the card path."""
     try:
@@ -1167,6 +1200,9 @@ def main() -> int:
             rc = run_job(job)
         elif name == "release-notes":
             print(release_notes(argv[0]))
+            rc = 0
+        elif name == "mail-cards":
+            print(json.dumps(mail_cards(MAIL_DRAFTS, argv[0]), ensure_ascii=False))
             rc = 0
         elif name == "plaud-written":
             print(json.dumps(plaud_written(HOME, int(argv[0])), ensure_ascii=False))
