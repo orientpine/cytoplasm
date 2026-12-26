@@ -310,9 +310,9 @@ def notify_result(draft: dict, content: str, *, outcome: str = "") -> str:
 
 
 def _api_leaving_thread_name(thread_id: str):
-    """``_api`` that answers the thread's own PATCH (name, archive) with nothing done."""
+    """``_api`` that answers the PATCH of the thread (name, archive) and of its channel notice with nothing done."""
     def call(method: str, path: str, payload: dict | None = None) -> object:
-        if method == "PATCH" and path == f"/channels/{thread_id}":
+        if method == "PATCH" and (path == f"/channels/{thread_id}" or path.endswith(f"/messages/{thread_id}")):
             return {}
         return _api(method, path, payload)
 

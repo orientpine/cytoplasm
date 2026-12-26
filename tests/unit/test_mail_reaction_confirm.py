@@ -176,6 +176,8 @@ def test_new_reply_draft_posts_to_the_agent_chat_thread(
             return {"id": AGENT_CHAT_THREAD}
         if method == "GET" and path == f"/channels/{AGENT_CHAT_THREAD}":
             return {"type": 11, "name": "🔔 ↩️ 민감 문의", "parent_id": AGENT_CHAT_CHANNEL}
+        if method == "GET" and path == f"/channels/{AGENT_CHAT_CHANNEL}/messages/{AGENT_CHAT_THREAD}":
+            return {"content": "the owner's own request"}
         if method == "GET" and path == f"/channels/{APPROVALS_CHANNEL}":
             return {"type": 0, "name": "approvals", "recipients": []}
         if method == "POST" and path.endswith("/messages"):
@@ -894,6 +896,11 @@ def test_json_loaded_stored_binding_rejects_other_member_type_mismatches(
     assert directory.requests == []
 
 
+#: The channel post the request thread hangs on: a thread opened on a message has that message's id.
+REQUEST_NOTICE = f"/channels/{AGENT_CHAT_CHANNEL}/messages/{REQUEST_THREAD}"
+REQUEST_NOTICE_TITLE = "## ↩️ 메일 회신 · 일정 문의"
+
+
 def _thread_api(draft: dict, users_by_emoji: dict[str, list[dict]], calls: list[tuple]):
     def request(method: str, path: str, payload: dict | None = None):
         calls.append((method, path, payload))
@@ -902,6 +909,8 @@ def _thread_api(draft: dict, users_by_emoji: dict[str, list[dict]], calls: list[
                 "id": REQUEST_THREAD, "type": 11,
                 "name": REQUEST_THREAD_NAME, "parent_id": AGENT_CHAT_CHANNEL,
             }
+        if path == REQUEST_NOTICE:
+            return {"content": f"{REQUEST_NOTICE_TITLE}\n**🔔 승인 대기**\n스레드에서 ✅ 실행 / ⛔ 취소"}
         if method == "GET" and path == f"/channels/{REQUEST_THREAD}/messages/{MESSAGE_ID}":
             return {"content": f"draft sha256:{draft['sha256']}"}
         for emoji, users in users_by_emoji.items():
@@ -962,8 +971,9 @@ def test_watch_closes_the_request_thread_when_the_mail_is_sent(
     assert [method for method, _path, _payload in calls if method == "POST"] == []
     assert [channel for channel, _content in thread_posts] == [REQUEST_THREAD]
     assert "발송 완료" in thread_posts[0][1]
-    # ...and the thread is renamed with its terminal status and archived.
+    # ...and the channel post and the thread's name both take its terminal status, and it is archived.
     assert [(path, payload) for method, path, payload in calls if method == "PATCH"] == [
+        (REQUEST_NOTICE, {"content": f"{REQUEST_NOTICE_TITLE}\n**✅ 완료**"}),
         (f"/channels/{REQUEST_THREAD}",
          {"archived": True, "name": f"✅ {REQUEST_THREAD_NAME}"}),
     ]
@@ -984,6 +994,7 @@ def test_watch_closes_the_request_thread_when_the_owner_cancels(
     assert "발송 취소" in thread_posts[0][1]
     assert [(path, payload) for method, path, payload in calls if method == "PATCH"] == [
         (f"/channels/{REQUEST_THREAD}/messages/{MESSAGE_ID}", {"content": triage_supersede.CANCELLED_NOTICE}),
+        (REQUEST_NOTICE, {"content": f"{REQUEST_NOTICE_TITLE}\n**⛔ 취소**"}),
         (f"/channels/{REQUEST_THREAD}",
          {"archived": True, "name": f"⛔ {REQUEST_THREAD_NAME}"}),
     ]

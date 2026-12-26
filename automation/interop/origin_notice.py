@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar
 from urllib.error import HTTPError
-from .approval_surface import THREAD_STATE_PREFIXES, state_thread_name, strip_state_marks
+from .approval_surface import THREAD_STATE_PREFIXES, notice_in_state, state_thread_name, strip_state_marks
 
 if TYPE_CHECKING:
     from .owner_message import OwnerMessage, Ref
@@ -162,6 +162,31 @@ def _post_title(api: ApiCall, thread_id: str, icon: str, label: str) -> None:
         print(f"THREAD-TITLE-FAIL thread={thread_id} err={type(error).__name__}", file=sys.stderr)
 
 
+def mark_notice(api: ApiCall, thread: object, thread_id: str, mark: str) -> bool:
+    """Give the channel message a request thread hangs on the thread's state (best-effort).
+
+    ``thread`` is the thread's channel object, already read by the caller: the message has the
+    thread's id and lives in its parent channel. A message that is not a request notice stays as
+    it is. ``False`` means a later try can succeed; a message that is gone or another bot's cannot.
+    """
+    parent = thread.get("parent_id") if isinstance(thread, dict) else None
+    if not isinstance(parent, str) or not parent.isdigit():
+        return True
+    path = f"/channels/{parent}/messages/{thread_id}"
+    try:
+        message = api("GET", path)
+        text = str(message.get("content") or "") if isinstance(message, dict) else ""
+        wanted = notice_in_state(text, mark)
+        if wanted is not None and wanted != text:
+            api("PATCH", path, {"content": wanted})
+    except Exception as error:  # noqa: BLE001 — the notice never breaks the result behind it
+        if isinstance(error, HTTPError) and error.code in {403, 404}:
+            return True
+        print(f"NOTICE-STATE-FAIL thread={thread_id} err={type(error).__name__}", file=sys.stderr)
+        return False
+    return True
+
+
 def close_thread(
     api: ApiCall,
     thread_id: str,
@@ -170,7 +195,7 @@ def close_thread(
     record_id: str = "",
     base_name: str = "",
 ) -> bool:
-    """Rename the request thread with its status prefix and archive it (best-effort).
+    """Give the request thread and its channel notice their end mark and archive it (best-effort).
 
     An earlier prefix is replaced, never stacked. Any failure is a THREAD-CLOSE-FAIL
     marker and ``False`` — the notice already landed and nothing downstream may change.
@@ -181,10 +206,13 @@ def close_thread(
         else:
             current = api("GET", f"/channels/{thread_id}")
             name = str(current.get("name") or "") if isinstance(current, dict) else ""
+            mark_notice(api, current, thread_id, outcome.value)  # first: a refused rename leaves no stale 🔔 post
         payload: dict[str, object] = {"archived": outcome is not ThreadOutcome.FAILED}
         if name:
             payload["name"] = state_thread_name(name, outcome.value)
-        api("PATCH", f"/channels/{thread_id}", payload)
+        changed = api("PATCH", f"/channels/{thread_id}", payload)
+        if base_name:
+            mark_notice(api, changed, thread_id, outcome.value)
     except Exception as error:  # noqa: BLE001 — 종결 표시는 결과 통지를 깨지 않는다
         if isinstance(error, HTTPError) and error.code == 404:
             return False
@@ -222,6 +250,7 @@ def resume_thread(api: ApiCall, thread_id: str) -> bool:
     try:
         current = api("GET", f"/channels/{thread_id}")
         name = str(current.get("name") or "") if isinstance(current, dict) else ""
+        mark_notice(api, current, thread_id, "🔔")
     except Exception as error:  # noqa: BLE001 — optional REST metadata never blocks a posted card
         print(f"THREAD-RENAME-FAIL thread={thread_id} err={type(error).__name__}", file=sys.stderr)
         return False

@@ -107,6 +107,8 @@ def _dm_post_api(requests: list[tuple[str, str]]):
                 "type": 11, "name": f"메일 발신 · {COMPOSE_SUBJECT}",
                 "parent_id": AGENT_CHAT_CHANNEL,
             }
+        if method == "GET" and path == f"/channels/{AGENT_CHAT_CHANNEL}/messages/{AGENT_CHAT_THREAD}":
+            return {"content": "the owner's own request"}
         if method == "POST":
             return {"id": MESSAGE_ID}
         if method in {"PUT", "PATCH"}:
@@ -253,6 +255,7 @@ def test_compose_post_targets_dm_channel_with_reaction_order(
         ("PUT", f"/channels/{AGENT_CHAT_THREAD}/messages/{MESSAGE_ID}/reactions/%E2%9C%85/@me"),
         ("PUT", f"/channels/{AGENT_CHAT_THREAD}/messages/{MESSAGE_ID}/reactions/%E2%9B%94/@me"),
         ("GET", f"/channels/{AGENT_CHAT_THREAD}"),
+        ("GET", f"/channels/{AGENT_CHAT_CHANNEL}/messages/{AGENT_CHAT_THREAD}"),
         ("PATCH", f"/channels/{AGENT_CHAT_THREAD}"),
     ]
     assert requests == expected
