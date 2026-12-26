@@ -197,8 +197,10 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
          f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
          "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner,\n"
-         "  approved = he pressed ✅ and it is not sent (being sent, or the send failed), retrying = the same with a next\n"
-         "  attempt at next_attempt_at; while sending is stopped (mail mode not full-go) a press is not read and stays pending).\n"
+         "  approved = he pressed ✅ and no send is confirmed (being sent, failed, or gone out unrecorded: look in the\n"
+         "  sent mailbox before saying it did not go out), retrying = the same with a next\n"
+         "  attempt at next_attempt_at; while sending is stopped (mail mode not full-go) a press is not read\n"
+         "  and stays pending, and no retry runs).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -1064,8 +1066,8 @@ def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
 
     Between 2026-12-19 and 12-24 cards already sent or cancelled were reported to the owner as waiting, from memory. A record that
     cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card, and a missing drafts
-    directory raises. A card stays ``pending`` in its record until it is sent, also after the owner's ✅; it is not waiting for him
-    then, so it is answered as ``retrying`` with its next attempt (mail_send_retry.after_failure) or else as ``approved``
+    directory raises. A card stays ``pending`` in its record until its send is confirmed, also after the owner's ✅; it is not waiting
+    for him then, so it is answered as ``retrying`` with its next attempt (mail_send_retry.after_failure) or else as ``approved``
     (triage_cli._record_approval_seen).
     """
     single = _DRAFT_ID.fullmatch(which) is not None

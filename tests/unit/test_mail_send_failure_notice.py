@@ -27,6 +27,7 @@ import triage_core  # noqa: E402
 import triage_gate  # noqa: E402
 import triage_mode  # noqa: E402
 import triage_store  # noqa: E402
+from gmail_approval_models import ApprovalAlreadyConsumedError  # noqa: E402
 from automation.yoodori_gate import yoodori_read_gate  # noqa: E402
 from test_mail_compose_gate import (  # noqa: E402
     MESSAGE_ID,
@@ -207,10 +208,15 @@ def test_an_approved_card_that_did_not_go_out_never_reads_as_waiting_for_the_own
     assert answered() == "pending"
 
 
+@pytest.mark.parametrize("broken", [
+    subprocess.TimeoutExpired("gws", 60),
+    ApprovalAlreadyConsumedError(),
+    OSError("network is unreachable"),
+])
 def test_one_send_that_breaks_unexpectedly_does_not_keep_the_next_card_from_being_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], broken: Exception,
 ) -> None:
-    # Given: two approved cards, the first of which times out
+    # Given: two approved cards, the first of which breaks in a way that is no GateError
     drafts = tmp_path / "gate" / "drafts"
     first = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
     second = {**first, "id": "def456"}
@@ -220,7 +226,7 @@ def test_one_send_that_breaks_unexpectedly_does_not_keep_the_next_card_from_bein
 
     def execute(current: dict, _approval: triage_gate.Approval) -> None:
         if current["id"] == first["id"]:
-            raise subprocess.TimeoutExpired("gws", 60)
+            raise broken
         raise triage_gate.GateError("발송 거부", 6)
 
     monkeypatch.delenv("E2E_TEST_MODE", raising=False)
@@ -236,7 +242,7 @@ def test_one_send_that_breaks_unexpectedly_does_not_keep_the_next_card_from_bein
     # Then: both read as approved, the tick names the broken one, and only the ordinary failure is told to the owner
     cards = yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", "10")["cards"]
     assert {card["id"]: card["status"] for card in cards} == {first["id"]: "approved", second["id"]: "approved"}
-    assert f"SEND-ERROR draft={first['id']} TimeoutExpired" in capsys.readouterr().err
+    assert f"SEND-ERROR draft={first['id']} {type(broken).__name__}" in capsys.readouterr().err
     assert notices == [second["id"]]
     # And when: the next tick cannot verify a card, what it recorded stays
     def unverifiable(_draft: dict) -> str:

@@ -722,9 +722,10 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             print(f"SEND-FAILED draft={draft['id']} rc={error.exit_code} {error}",
                   file=sys.stderr)
             continue
-        except (RuntimeError, subprocess.SubprocessError) as error:
-            # Gmail's timeout and its refusal of an approval already used are no GateError and ended the tick before the
-            # cards after this one were read. Still a failed tick and still no notice to the owner: they recur every tick.
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            # Gmail's timeout, its refusal of an approval already used and a network error are no GateError and ended the
+            # tick before the cards after this one were read. The mail may have gone out. Still a failed tick and still no
+            # notice to the owner: they recur every tick.
             failed_rc = max(failed_rc, 1)
             print(f"SEND-ERROR draft={draft['id']} {type(error).__name__} "
                   f"{triage_core.redact(str(error))[:160]}", file=sys.stderr)
