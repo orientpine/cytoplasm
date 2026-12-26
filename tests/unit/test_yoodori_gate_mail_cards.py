@@ -21,35 +21,62 @@ def _draft(drafts: Path, draft_id: str, status: str, created: str, **more: objec
 
 @pytest.fixture
 def drafts(tmp_path: Path) -> Path:
-    _draft(tmp_path, "aaaaa1", "pending", "2026-12-01T00:00:00Z", failed_attempts=2)
-    _draft(tmp_path, "aaaaa2", "executed", "2026-12-02T00:00:00Z")
-    _draft(tmp_path, "aaaaa3", "cancelled", "2026-12-03T00:00:00Z", failed_attempts=None)
-    return tmp_path
+    path = tmp_path / "drafts"
+    path.mkdir()
+    _draft(path, "aaaaa1", "pending", "2026-12-01T00:00:00Z")
+    _draft(path, "aaaaa2", "executed", "2026-12-02T00:00:00Z")
+    _draft(path, "aaaaa3", "cancelled", "2026-12-03T00:00:00Z", failed_attempts=None)
+    return path
+
+
+def _cards(drafts: Path, which: str) -> list[dict]:
+    return gate.mail_cards(drafts, drafts.parent / "legacy", which)["cards"]
 
 
 def test_recorded_states_come_out_without_body_or_address(drafts: Path, monkeypatch, capsys) -> None:
     # Given: the forced command as the wrapper calls it.
     monkeypatch.setattr(gate, "MAIL_DRAFTS", drafts)
+    monkeypatch.setattr(gate, "LEGACY_MAIL_DRAFTS", drafts.parent / "legacy")
     monkeypatch.setattr(gate, "_log", lambda *a: None)
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", shlex.join(["mail-cards", "aaaaa2"]))
     # When / Then: the one card, as recorded, and nothing of the mail but its subject.
     assert gate.main() == 0
     assert json.loads(capsys.readouterr().out) == {"status": "ok", "cards": [
         {"id": "aaaaa2", "status": "executed", "created": "2026-12-02T00:00:00Z", "subject": "제목 aaaaa2",
-         "channel_id": "11", "message_id": "22", "failed_attempts": 0}]}
+         "channel_id": "11", "message_id": "22", "failed_attempts": 0, "next_attempt_at": ""}]}
 
 
 def test_a_waiting_card_older_than_the_asked_count_is_still_listed(drafts: Path) -> None:
-    cards = gate.mail_cards(drafts, "1")["cards"]
-    assert [(card["id"], card["status"], card["failed_attempts"]) for card in cards] == [
-        ("aaaaa1", "pending", 2), ("aaaaa3", "cancelled", 0)]
+    assert [(card["id"], card["status"]) for card in _cards(drafts, "1")] == [("aaaaa1", "pending"), ("aaaaa3", "cancelled")]
+
+
+def test_an_approved_card_waiting_for_its_next_send_is_not_waiting_for_the_owner(drafts: Path) -> None:
+    # Given: what mail_send_retry.after_failure stores after a retryable failure, and the same card once it went out.
+    _draft(drafts, "aaaaa5", "pending", "2026-11-30T00:00:00Z", failed_attempts=2, next_attempt_at="2026-12-04T01:00:00Z")
+    _draft(drafts, "aaaaa6", "executed", "2026-11-30T00:00:00Z", failed_attempts=1, next_attempt_at="2026-12-04T01:00:00Z")
+    # When / Then: only the unsent one is retrying, listed however old, with its next attempt.
+    listed = {card["id"]: card for card in _cards(drafts, "1")}
+    assert (listed["aaaaa5"]["status"], listed["aaaaa5"]["failed_attempts"], listed["aaaaa5"]["next_attempt_at"]) == (
+        "retrying", 2, "2026-12-04T01:00:00Z")
+    assert listed["aaaaa1"]["status"] == "pending"
+    assert _cards(drafts, "aaaaa6")[0]["status"] == "executed"
+
+
+def test_older_records_count_and_a_missing_drafts_directory_is_an_error(drafts: Path) -> None:
+    legacy = drafts.parent / "legacy"
+    legacy.mkdir()
+    _draft(legacy, "bbbbb1", "pending", "2026-10-01T00:00:00Z")
+    assert "bbbbb1" in [card["id"] for card in _cards(drafts, "1")]
+    assert [card["id"] for card in _cards(drafts, "bbbbb1")] == ["bbbbb1"]
+    with pytest.raises(OSError):
+        gate.mail_cards(drafts.parent / "nowhere", legacy, "1")
 
 
 def test_a_broken_record_is_named_and_a_missing_one_is_absent(drafts: Path) -> None:
     (drafts / "aaaaa4.json").write_text("{", encoding="utf-8")
-    assert gate.mail_cards(drafts, "aaaaa4")["cards"] == [{"id": "aaaaa4", "status": "unreadable", "created": ""}]
-    assert "aaaaa4" in [card["id"] for card in gate.mail_cards(drafts, "1")["cards"]]
-    assert gate.mail_cards(drafts, "bbbbbb")["cards"] == []
+    assert _cards(drafts, "aaaaa4") == [{"id": "aaaaa4", "status": "unreadable", "created": ""}]
+    assert "aaaaa4" in [card["id"] for card in _cards(drafts, "1")]
+    assert _cards(drafts, "bbbbbb") == []
 
 
 @pytest.mark.parametrize("words", [["mail-cards"], ["mail-cards", "0"], ["mail-cards", "501"], ["mail-cards", "../aaaaa1"],

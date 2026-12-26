@@ -32,6 +32,8 @@ LIVE = Path("/srv/autophagy-skills/live")
 RELEASE = Path("/srv/autophagy-agent-current")
 LOG = HOME / ".local/state/yoodori-gate.log"
 MAIL_DRAFTS = HOME / ".hermes/mail-triage/drafts"
+#: Older records the mail skill still reads (triage_gate._legacy_drafts_dir).
+LEGACY_MAIL_DRAFTS = HOME / "mail/triage-drafts"
 TIMEOUT = 150
 ENV = {
     "HOME": str(HOME),
@@ -194,7 +196,8 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          "  flags, subject; read-only; each card shows its reply key). digest-handled <reply key> marks one 회신 필요 digest card ✅ 처리됨 (a mail\n"
          "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
          f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
-         "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner).\n"
+         "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner,\n"
+         "  retrying = he approved it, the send failed and is tried again at next_attempt_at).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -1055,15 +1058,19 @@ def plaud_written(home: Path, count: int) -> dict:
     return {"status": "ok", "notes": notes[-count:]}
 
 
-def mail_cards(drafts: Path, which: str) -> dict:
+def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
     """The state of the owner's mail cards as their draft records hold it, never from a card's reactions or its post.
 
     Between 2026-12-19 and 12-24 cards already sent or cancelled were reported to the owner as waiting, from memory. A record that
-    cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card.
+    cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card, and a missing drafts
+    directory raises. A failed send the owner had approved is stored as ``pending`` until its next attempt
+    (mail_send_retry.after_failure); it is not waiting for him, so it is answered as ``retrying``.
     """
     single = _DRAFT_ID.fullmatch(which) is not None
     cards = []
-    for path in [drafts / f"{which}.json"] if single else drafts.glob("*.json"):
+    for path in [*drafts.iterdir(), *legacy.glob("*.json")]:
+        if path.suffix != ".json" or (single and path.stem != which):
+            continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             card = {"id": path.stem, "status": str(record["status"]), "created": str(record["created"])}
@@ -1072,12 +1079,15 @@ def mail_cards(drafts: Path, which: str) -> dict:
         except (OSError, ValueError, KeyError, TypeError):
             cards.append({"id": path.stem, "status": "unreadable", "created": ""})
             continue
+        retry_at = str(record.get("next_attempt_at") or "") if card["status"] == "pending" else ""
+        if retry_at:
+            card["status"] = "retrying"
         cards.append({**card, "subject": str(record.get("subject") or ""),
                       "channel_id": str(record.get("channel_id") or ""),
                       "message_id": str(record.get("message_id") or ""),
-                      "failed_attempts": int(record.get("failed_attempts") or 0)})
+                      "failed_attempts": int(record.get("failed_attempts") or 0), "next_attempt_at": retry_at})
     cards.sort(key=lambda card: card["created"])
-    waiting = [card for card in cards if card["status"] in {"pending", "unreadable"}]
+    waiting = [card for card in cards if card["status"] in {"pending", "retrying", "unreadable"}]
     recent = cards if single else cards[-int(which):]
     return {"status": "ok", "cards": [*(card for card in waiting if card not in recent), *recent]}
 
@@ -1202,7 +1212,7 @@ def main() -> int:
             print(release_notes(argv[0]))
             rc = 0
         elif name == "mail-cards":
-            print(json.dumps(mail_cards(MAIL_DRAFTS, argv[0]), ensure_ascii=False))
+            print(json.dumps(mail_cards(MAIL_DRAFTS, LEGACY_MAIL_DRAFTS, argv[0]), ensure_ascii=False))
             rc = 0
         elif name == "plaud-written":
             print(json.dumps(plaud_written(HOME, int(argv[0])), ensure_ascii=False))
