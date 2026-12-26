@@ -260,7 +260,7 @@ def test_one_digest_day_on_the_owners_screen(world: World, monkeypatch: pytest.M
     assert parent["content"].splitlines()[0] == "## 📬 기관메일 · 다이제스트 10-17"
     assert "🔔 승인 대기" in parent["content"] and "대상:" not in parent["content"]
     assert thread["name"] == "🔔 📬 다이제스트 10-17"
-    assert "✅" not in inside[0]["content"] and "할 일 2건 / 회신 완료 0건" in inside[0]["content"]
+    assert "✅" not in inside[0]["content"] and "볼 메일 2건 (승인 아님)" in inside[0]["content"]
     # Q3: the event card is in the same thread, under its mail card, which links it.
     assert calendar_card["reply_to"] == cards[1]["id"]
     assert "[승인 카드](" in world.messages[cards[1]["id"]]["content"]
@@ -284,8 +284,9 @@ def test_one_digest_day_on_the_owners_screen(world: World, monkeypatch: pytest.M
     triage_cli.cmd_watch(argparse.Namespace())
     notice = world.messages[parent["id"]]["content"].splitlines()
     assert notice[:2] == ["## 📬 기관메일 · 다이제스트 10-17", "**🔔 승인 대기 2건**"]
-    assert notice[-1] == "카드에서 ✅ 실행 / ⛔ 취소"
-    links = sorted(line.rpartition("(<")[2].removesuffix(">)") for line in notice[2:-1])
+    # 2026-12-26: the post counts the mail cards in the same words as the header inside the thread.
+    assert notice[-2:] == ["카드에서 ✅ 실행 / ⛔ 취소", "볼 메일 2건 (승인 아님)"]
+    links = sorted(line.rpartition("(<")[2].removesuffix(">)") for line in notice[2:-2])
     assert links == sorted([
         f"https://discord.com/channels/{GUILD}/{mail_thread['id']}/{reply_card['id']}",
         f"https://discord.com/channels/{GUILD}/{thread['id']}/{calendar_card['id']}",
@@ -319,7 +320,7 @@ def test_one_digest_day_on_the_owners_screen(world: World, monkeypatch: pytest.M
     triage_cli.cmd_watch(argparse.Namespace())
     assert thread["name"] == "✅ 📬 다이제스트 10-17" and thread["archived"] is True
     assert world.messages[parent["id"]]["content"].splitlines() == [
-        "## 📬 기관메일 · 다이제스트 10-17", "**✅ 승인 대기 없음**"]
+        "## 📬 기관메일 · 다이제스트 10-17", "**✅ 승인 대기 없음**", "볼 메일 2건 (승인 아님)"]
 
     # Q7: a reply asked outside the digest still gets its own request thread.
     monkeypatch.setattr(triage_cli, "_get_mail", lambda uid: _mails(("u-9", "합성 별건", False))[0])

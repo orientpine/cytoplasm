@@ -481,6 +481,17 @@ def save_digest_mail_thread(db_path: Path, uid: str, thread: dict[str, str], now
         )
 
 
+def digest_thread_mail_count(db_path: Path, thread_id: str) -> int:
+    """How many mail cards every recorded run put into this digest thread."""
+    if not db_path.exists():
+        return 0
+    with _connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM digest_items WHERE channel_id = ?", (thread_id,),
+        ).fetchone()
+    return int(row[0])
+
+
 def is_digest_mail_thread(db_path: Path, thread_id: str) -> bool:
     """Whether ``thread_id`` is one mail's own thread (not a shared digest thread)."""
     if not thread_id or not db_path.exists():

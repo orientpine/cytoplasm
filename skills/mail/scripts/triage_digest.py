@@ -296,9 +296,9 @@ def _replied_mark(item: dict) -> str:
 
 
 def _work_counts(dm_items: list[dict]) -> str:
-    """``할 일 N건 / 회신 완료 M건``: each listed mail is still to handle or already answered."""
+    """The run's mail cards, then how many of them the owner already answered."""
     answered = sum(1 for item in dm_items if "replied" in item["flags"])
-    return f"할 일 {len(dm_items) - answered}건 / 회신 완료 {answered}건"
+    return triage_core.mail_count(len(dm_items)) + (f" · 회신 완료 {answered}건" if answered else "")
 
 
 def _owner_replied_at(mail: dict, sent_mails: list[dict]) -> str:
@@ -458,10 +458,10 @@ def thread_intro(dm_items: list[dict], *, kst_now: datetime) -> str:
         (label, sum(1 for item in dm_items if flag in item["flags"]))
         for flag, label in (("reply_needed", "회신 필요"), ("schedule_needed", "일정"), ("budget", "예산"))
     ]
-    tally = " · ".join(f"{label} {count}" for label, count in counts if count)
+    tally = "".join(f" · {label} {count}건" for label, count in counts if count)
     return "\n".join([
         # The day's thread (named by the day) holds every run, so each run opens with its own title.
-        f"## 📬 {clock} 다이제스트 · {_work_counts(dm_items)}" + (f" ({tally})" if tally else ""),
+        f"## 📬 {clock} 다이제스트 · {_work_counts(dm_items)}{tally}",
         "👇 메일 카드에서 📄 전문 · ✍️ 회신 초안 · 답장하면 그 말대로 초안",
         "회신 초안과 일정의 승인 카드는 그 메일 카드 아래 답글로 이 스레드에 올라옵니다",
     ])

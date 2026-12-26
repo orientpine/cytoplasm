@@ -246,6 +246,15 @@ def mask_value(value: str, salt: str = "") -> str:
     return f"sha256:{digest[:16]}"
 
 
+def mail_count(count: int) -> str:
+    """How many mail cards a digest holds, worded the same outside its thread and inside it.
+
+    Owner 2026-12-26: the channel post said no approval waits while the thread opened with
+    "할 일 2건" for a spam and a notice, which read as two approvals.
+    """
+    return f"볼 메일 {count}건 (승인 아님)"
+
+
 def redact(text: str) -> str:
     """Mask emails and long digit runs in error/report lines."""
     return _LONG_DIGITS.sub("[MASKED-NUM]", _EMAIL.sub("[MASKED-EMAIL]", text))
