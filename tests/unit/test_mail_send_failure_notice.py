@@ -9,7 +9,9 @@ reached the owner's approval thread, and the record said only
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -157,25 +159,32 @@ def test_the_watch_tick_tells_the_owner_and_fails(
     assert f"RETRY-WAIT draft={failing['id']}" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("records_itself", "state"), [(False, "send-failed"), (True, "retrying")])
-def test_a_failed_approved_send_no_longer_reads_as_waiting_for_the_owner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records_itself: bool, state: str,
+@pytest.mark.parametrize(("failure", "state"), [
+    (triage_gate.GateError("Gmail 발송에 실패했습니다. 재승인이 필요합니다", 6), "approved"),
+    (subprocess.TimeoutExpired("gws", 60), "approved"),
+    (None, "retrying"),
+])
+def test_an_approved_card_that_did_not_go_out_never_reads_as_waiting_for_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception | None, state: str,
 ) -> None:
-    # Given: an approved draft; Gmail and the preflight raise without touching the record, MailOn records its retry
+    # Given: an approved draft whose send raises without touching the record, or (None) records its own retry
     drafts = tmp_path / "gate" / "drafts"
     draft = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
     triage_mode.write_json(drafts / f"{draft['id']}.json", draft)
 
     def execute(current: dict, approval: triage_gate.Approval) -> None:
-        if records_itself:
-            triage_gate.execute_draft(current, approval)
-        raise triage_gate.GateError("Gmail 발송에 실패했습니다. 재승인이 필요합니다", 6)
+        if failure is not None:
+            raise failure
+        triage_gate.execute_draft(current, approval)
+
+    def no_decision(_draft: dict) -> str:
+        raise triage_gate.GateError("승인 없음", 1)
 
     monkeypatch.delenv("E2E_TEST_MODE", raising=False)
-    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [draft])
+    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [_stored(tmp_path, draft["id"])])
     monkeypatch.setattr(triage_cli.mail_preflight, "guarded_execute_draft", execute)
     monkeypatch.setattr(triage_confirm, "owner_id", lambda: OWNER_ID)
-    monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: triage_confirm.APPROVE_EMOJI)
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", no_decision)
     monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
     monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
     monkeypatch.setattr(triage_confirm, "notify_result", lambda *_a, **_k: None)
@@ -183,9 +192,16 @@ def test_a_failed_approved_send_no_longer_reads_as_waiting_for_the_owner(
     def answered() -> str:
         return yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", draft["id"])["cards"][0]["status"]
 
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
     assert answered() == "pending"
-    # When: the watch tick tries the approved send
-    assert triage_cli.cmd_watch(argparse.Namespace()) == 6
-    # Then: the card is answered as approved and failed, and the approval still fits the draft
+    # When: the owner presses ✅ and the watch tick tries the send
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: triage_confirm.APPROVE_EMOJI)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        assert triage_cli.cmd_watch(argparse.Namespace()) == 6
+    # Then: the card is answered as approved, and the approval still fits the draft
     assert answered() == state
     assert triage_core.draft_sha256(_stored(tmp_path, draft["id"])) == draft["sha256"]
+    # And when: he takes the ✅ back, it waits for him again
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", no_decision)
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert answered() == "pending"

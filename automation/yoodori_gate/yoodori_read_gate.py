@@ -197,8 +197,8 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          "  dealt with inside another reply; edits that card only, sends nothing; recorded as 짱돌).\n"
          f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
          "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner,\n"
-         "  retrying = he approved it, the send failed and is tried again at next_attempt_at, send-failed = the same with no\n"
-         "  next attempt recorded).\n"
+         "  approved = he pressed ✅ and it is not sent (being sent, or the send failed), retrying = the same with a next\n"
+         "  attempt at next_attempt_at).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"
@@ -1064,9 +1064,9 @@ def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
 
     Between 2026-12-19 and 12-24 cards already sent or cancelled were reported to the owner as waiting, from memory. A record that
     cannot be read is listed as ``unreadable``, so a caller cannot take a missing row for a settled card, and a missing drafts
-    directory raises. A failed send the owner had approved is stored as ``pending`` until its next attempt
-    (mail_send_retry.after_failure); it is not waiting for him, so it is answered as ``retrying``, or ``send-failed`` when no
-    next attempt is recorded (Gmail, a preflight refusal: triage_cli._mark_approved_send_failed).
+    directory raises. A card stays ``pending`` in its record until it is sent, also after the owner's ✅; it is not waiting for him
+    then, so it is answered as ``retrying`` with its next attempt (mail_send_retry.after_failure) or else as ``approved``
+    (triage_cli._record_approval_seen).
     """
     single = _DRAFT_ID.fullmatch(which) is not None
     cards = []
@@ -1084,16 +1084,19 @@ def mail_cards(drafts: Path, legacy: Path, which: str) -> dict:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             cards.append({"id": path.stem, "status": "unreadable", "created": ""})
             continue
-        retry_at = str(record.get("next_attempt_at") or "") if status == "pending" else ""
-        if status == "pending" and (retry_at or record.get("approved_send_failed_at")):
-            status = "retrying" if retry_at else "send-failed"
+        approved = status == "pending" and bool(record.get("approval_seen_at"))
+        retry_at = str(record.get("next_attempt_at") or "") if approved else ""
+        if approved:
+            status = "retrying" if retry_at else "approved"
+        inherited = record.get("reply_inherit")  # a Gmail reply keeps its subject there (triage_core.shown)
+        subject = inherited.get("subject") if isinstance(inherited, dict) else None
         cards.append({"id": path.stem, "status": status, "created": created,
-                      "subject": str(record.get("subject") or ""),
+                      "subject": str(subject or record.get("subject") or ""),
                       "channel_id": str(record.get("channel_id") or ""),
                       "message_id": str(record.get("message_id") or ""),
                       "failed_attempts": failed, "next_attempt_at": retry_at})
     cards.sort(key=lambda card: card["created"])
-    waiting = [card for card in cards if card["status"] in {"pending", "retrying", "send-failed", "unreadable"}]
+    waiting = [card for card in cards if card["status"] in {"pending", "approved", "retrying", "unreadable"}]
     recent = cards if single else cards[-int(which):]
     return {"status": "ok", "cards": [*(card for card in waiting if card not in recent), *recent]}
 

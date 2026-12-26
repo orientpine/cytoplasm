@@ -493,18 +493,24 @@ def _notify_sent(draft: dict, method: str) -> None:
               f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
 
 
-def _mark_approved_send_failed(draft: dict) -> None:
-    """The owner pressed ✅ and the send failed: say so on a record that still reads ``pending``.
+def _record_approval_seen(draft: dict, seen: bool) -> dict:
+    """The draft, its record saying whether the owner's ✅ is on the card, for whoever reads its state (``mail-cards``).
 
-    Gmail and the preflight refuse without recording anything, so such a card looked undecided to whoever read its
-    state (the gate's ``mail-cards``). Outside the draft hash; it changes neither the retries nor the approval.
+    A send can fail without recording anything (Gmail, a preflight refusal, a timeout), and the record then still said
+    only ``pending``, as if he had not decided. Outside the draft hash; it changes neither the retries nor the approval.
     """
-    path = triage_gate._draft_path(draft["id"])
-    if path is None:
-        return
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    if stored.get("status") == "pending":
-        triage_gate.write_json(path, {**stored, "approved_send_failed_at": triage_core.utc_now()})
+    if bool(draft.get("approval_seen_at")) == seen:
+        return draft
+    mark = {"approval_seen_at": triage_core.utc_now()} if seen else {}
+    try:
+        path = triage_gate._draft_path(draft["id"])
+        stored = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
+        if stored.get("status") == "pending":
+            stored.pop("approval_seen_at", None)
+            triage_gate.write_json(path, {**stored, **mark})
+    except (OSError, ValueError, triage_gate.GateError) as error:  # this note must never stop the send or the tick
+        print(f"APPROVAL-SEEN-FAIL draft={draft['id']} err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
+    return {**{key: value for key, value in draft.items() if key != "approval_seen_at"}, **mark}
 
 
 def _notify_failed(draft: dict, error: triage_gate.GateError) -> None:
@@ -670,6 +676,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
         except triage_gate.GateError as error:
             if error.exit_code != 1:
                 raise
+            _record_approval_seen(draft, False)
             continue  # 승인 없음 → pending 유지, 발송 0건
         except OSError as error:  # 429/네트워크 등 일시 오류 — draft 단위 격리, 다음 tick 재시도
             print(f"REACTION-RETRY draft={draft['id']} "
@@ -692,6 +699,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             continue
         if action != triage_confirm.APPROVE_EMOJI:
             continue
+        draft = _record_approval_seen(draft, True)
         waiting = mail_send_retry.waiting_until(draft, datetime.now(UTC))
         if waiting:
             print(f"RETRY-WAIT draft={draft['id']} until={waiting}")
@@ -705,7 +713,6 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             # An approved send that failed is a failed tick, told in the draft's own
             # thread; the other drafts still get their turn (2026-10-13).
             failed_rc = max(failed_rc, error.exit_code)
-            _mark_approved_send_failed(draft)
             _notify_failed(draft, error)
             print(f"SEND-FAILED draft={draft['id']} rc={error.exit_code} {error}",
                   file=sys.stderr)

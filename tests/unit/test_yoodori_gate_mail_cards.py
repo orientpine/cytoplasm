@@ -52,7 +52,8 @@ def test_a_waiting_card_older_than_the_asked_count_is_still_listed(drafts: Path)
 
 def test_an_approved_card_waiting_for_its_next_send_is_not_waiting_for_the_owner(drafts: Path) -> None:
     # Given: what mail_send_retry.after_failure stores after a retryable failure, and the same card once it went out.
-    _draft(drafts, "aaaaa5", "pending", "2026-11-30T00:00:00Z", failed_attempts=2, next_attempt_at="2026-12-04T01:00:00Z")
+    _draft(drafts, "aaaaa5", "pending", "2026-11-30T00:00:00Z", failed_attempts=2, next_attempt_at="2026-12-04T01:00:00Z",
+           approval_seen_at="2026-12-04T00:40:00Z")
     _draft(drafts, "aaaaa6", "executed", "2026-11-30T00:00:00Z", failed_attempts=1, next_attempt_at="2026-12-04T01:00:00Z")
     # When / Then: only the unsent one is retrying, listed however old, with its next attempt.
     listed = {card["id"]: card for card in _cards(drafts, "1")}
@@ -60,6 +61,11 @@ def test_an_approved_card_waiting_for_its_next_send_is_not_waiting_for_the_owner
         "retrying", 2, "2026-12-04T01:00:00Z")
     assert listed["aaaaa1"]["status"] == "pending"
     assert _cards(drafts, "aaaaa6")[0]["status"] == "executed"
+
+
+def test_a_gmail_reply_shows_the_subject_it_inherits(drafts: Path) -> None:
+    _draft(drafts, "aaaaa7", "pending", "2026-12-04T00:00:00Z", subject="", reply_inherit={"subject": "Re: 문의", "to": "x"})
+    assert _cards(drafts, "aaaaa7")[0]["subject"] == "Re: 문의"
 
 
 def test_older_records_count_and_a_missing_drafts_directory_is_an_error(drafts: Path) -> None:
