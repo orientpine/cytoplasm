@@ -9,7 +9,6 @@ reached the owner's approval thread, and the record said only
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import subprocess
 import sys
@@ -198,8 +197,7 @@ def test_an_approved_card_that_did_not_go_out_never_reads_as_waiting_for_the_own
     assert answered() == "pending"
     # When: the owner presses ✅ and the watch tick tries the send
     pressed.add(triage_confirm.APPROVE_EMOJI)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        assert triage_cli.cmd_watch(argparse.Namespace()) == 6
+    assert triage_cli.cmd_watch(argparse.Namespace()) == (1 if isinstance(failure, subprocess.TimeoutExpired) else 6)
     # Then: the card is answered as approved, and the approval still fits the draft
     assert answered() == state
     assert triage_core.draft_sha256(_stored(tmp_path, draft["id"])) == draft["sha256"]
@@ -207,3 +205,43 @@ def test_an_approved_card_that_did_not_go_out_never_reads_as_waiting_for_the_own
     pressed.clear()
     assert triage_cli.cmd_watch(argparse.Namespace()) == 0
     assert answered() == "pending"
+
+
+def test_one_send_that_breaks_unexpectedly_does_not_keep_the_next_card_from_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Given: two approved cards, the first of which times out
+    drafts = tmp_path / "gate" / "drafts"
+    first = {**_setup(tmp_path, monkeypatch), "created": "2026-12-01T00:00:00Z"}
+    second = {**first, "id": "def456"}
+    for draft in (first, second):
+        triage_mode.write_json(drafts / f"{draft['id']}.json", draft)
+    notices: list[str] = []
+
+    def execute(current: dict, _approval: triage_gate.Approval) -> None:
+        if current["id"] == first["id"]:
+            raise subprocess.TimeoutExpired("gws", 60)
+        raise triage_gate.GateError("발송 거부", 6)
+
+    monkeypatch.delenv("E2E_TEST_MODE", raising=False)
+    monkeypatch.setattr(triage_gate, "list_drafts", lambda: [_stored(tmp_path, d["id"]) for d in (first, second)])
+    monkeypatch.setattr(triage_cli.mail_preflight, "guarded_execute_draft", execute)
+    monkeypatch.setattr(triage_confirm, "owner_id", lambda: OWNER_ID)
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: triage_confirm.APPROVE_EMOJI)
+    monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
+    monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)
+    monkeypatch.setattr(triage_confirm, "notify_result", lambda d, *_a, **_k: notices.append(d["id"]))
+    # When: the watch tick runs
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 6
+    # Then: both read as approved, the tick names the broken one, and only the ordinary failure is told to the owner
+    cards = yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", "10")["cards"]
+    assert {card["id"]: card["status"] for card in cards} == {first["id"]: "approved", second["id"]: "approved"}
+    assert f"SEND-ERROR draft={first['id']} TimeoutExpired" in capsys.readouterr().err
+    assert notices == [second["id"]]
+    # And when: the next tick cannot verify a card, what it recorded stays
+    def unverifiable(_draft: dict) -> str:
+        raise triage_gate.GateError("승인 리액션 응답이 유효하지 않음 — 거부", 1)
+
+    monkeypatch.setattr(triage_confirm, "resolve_reaction", unverifiable)
+    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert yoodori_read_gate.mail_cards(drafts, tmp_path / "legacy", first["id"])["cards"][0]["status"] == "approved"

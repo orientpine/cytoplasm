@@ -198,7 +198,7 @@ USAGE = (f"YooDori gate: calendar <days 1-{CALENDAR_MAX_DAYS}> [--cal <alias>] [
          f"Mail card states: mail-cards <n 1-{LIST_MAX}> | mail-cards <draft id> (the node's own draft records, newest last:\n"
          "  id, status, created, subject, card message, failed sends; read-only; pending = still waiting for the owner,\n"
          "  approved = he pressed ✅ and it is not sent (being sent, or the send failed), retrying = the same with a next\n"
-         "  attempt at next_attempt_at).\n"
+         "  attempt at next_attempt_at; while sending is stopped (mail mode not full-go) a press is not read and stays pending).\n"
          "Withdraw your own pending mail card: card-withdraw <draft id> <reason...> (only a card this gate\n"
          "  posted with mail-compose or mail-draft and the owner has not decided; never sends or approves).\n"
          "Add files to a pending mail card: mail-draft-attach <draft id> --attachment <staged> [--attachment ...]\n"

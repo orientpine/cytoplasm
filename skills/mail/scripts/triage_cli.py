@@ -28,6 +28,7 @@ import argparse
 import importlib
 import json
 import os
+import subprocess
 import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -680,8 +681,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
         except triage_gate.GateError as error:
             if error.exit_code != 1:
                 raise
-            _record_approval_seen(draft, False)
-            continue  # 승인 없음 → pending 유지, 발송 0건
+            continue  # 승인 확인 불가 → pending 유지, 발송 0건, 남긴 승인 기록도 그대로
         except OSError as error:  # 429/네트워크 등 일시 오류 — draft 단위 격리, 다음 tick 재시도
             print(f"REACTION-RETRY draft={draft['id']} "
                   f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
@@ -721,6 +721,13 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             _notify_failed(draft, error)
             print(f"SEND-FAILED draft={draft['id']} rc={error.exit_code} {error}",
                   file=sys.stderr)
+            continue
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            # Gmail's timeout and its refusal of an approval already used are no GateError and ended the tick before the
+            # cards after this one were read. Still a failed tick and still no notice to the owner: they recur every tick.
+            failed_rc = max(failed_rc, 1)
+            print(f"SEND-ERROR draft={draft['id']} {type(error).__name__} "
+                  f"{triage_core.redact(str(error))[:160]}", file=sys.stderr)
             continue
         _notify_sent(draft, "manual_reaction")
         print(f"SENT draft={draft['id']} method=manual_reaction ref={ref}")
