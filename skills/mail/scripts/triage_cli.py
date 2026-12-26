@@ -498,16 +498,20 @@ def _record_approval_seen(draft: dict, seen: bool) -> dict:
 
     A send can fail without recording anything (Gmail, a preflight refusal, a timeout), and the record then still said
     only ``pending``, as if he had not decided. Outside the draft hash; it changes neither the retries nor the approval.
+    Under the lease a withdrawal or cancellation takes; a card held by another process is noted on the next tick.
     """
     if bool(draft.get("approval_seen_at")) == seen:
         return draft
     mark = {"approval_seen_at": triage_core.utc_now()} if seen else {}
     try:
-        path = triage_gate._draft_path(draft["id"])
-        stored = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
-        if stored.get("status") == "pending":
-            stored.pop("approval_seen_at", None)
-            triage_gate.write_json(path, {**stored, **mark})
+        with triage_approval.confirm_lease().hold(triage_approval.approval_key(draft)) as owned:
+            if not owned:
+                return draft
+            path = triage_gate._draft_path(draft["id"])
+            stored = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
+            if stored.get("status") == "pending":
+                stored.pop("approval_seen_at", None)
+                triage_gate.write_json(path, {**stored, **mark})
     except (OSError, ValueError, triage_gate.GateError) as error:  # this note must never stop the send or the tick
         print(f"APPROVAL-SEEN-FAIL draft={draft['id']} err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
     return {**{key: value for key, value in draft.items() if key != "approval_seen_at"}, **mark}
@@ -698,6 +702,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
             print(f"CANCELLED draft={draft['id']} method=manual_reaction")
             continue
         if action != triage_confirm.APPROVE_EMOJI:
+            _record_approval_seen(draft, False)
             continue
         draft = _record_approval_seen(draft, True)
         waiting = mail_send_retry.waiting_until(draft, datetime.now(UTC))
