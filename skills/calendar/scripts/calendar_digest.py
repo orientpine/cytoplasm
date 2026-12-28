@@ -136,6 +136,7 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
 
     일정 동일성 키가 초안 id 다: 이미 결정된(executed/cancelled) 일정은 그 레코드를 그대로
     돌려주고 아무것도 게시하지 않으며, 미결 일정은 최신 내용으로 교체 게시된다.
+    그 밖에 캘린더에 이미 있는 일정이면 저장도 게시도 하지 않고 ``AlreadyExists`` 로 끝난다.
     게시가 끝나지 않으면 소유자에게 즉시 알리고 GateError 로 끝난다 — 저장된 초안은
     감시 워처가 다음 틱에 다시 게시한다(`retry`).
     """
@@ -143,6 +144,8 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
         calendar_gate.persist_draft(draft)
         return draft
     import calendar_approval
+    import calendar_dedupe
+    import calendar_digest_known
 
     key = event_key(draft)
     candidate: DraftRecord = {**draft, "id": key, "digest_key": key, "digest_day": date.fromisoformat(day).isoformat(),
@@ -150,14 +153,29 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
     with calendar_approval.confirm_lease().hold(f"digest-submit:{key}") as owned:
         if not owned:
             raise calendar_gate.GateError("같은 일정을 게시하는 중 — 다음 틱에 재시도", 1)
-        path = calendar_gate._draft_path(key)
-        if path.exists():
-            previous: DraftRecord = json.loads(path.read_text(encoding="utf-8"))
-            if previous.get("status") != "pending":
-                print(f"DIGEST-DECIDED id={key} status={previous.get('status')}")
-                print(card_line(previous, None))
-                return previous
+        previous = _saved(key)
+        if previous is not None and previous.get("status") != "pending":
+            return _decided(previous)
+        existing, readable = None, True
+        try:
+            existing = calendar_digest_known.find(candidate)
+        except calendar_gate.GateError:  # logged there; an unknown answer still asks him
+            readable = False
+        # The read takes seconds and the watcher may seal ✅/⛔ meanwhile, so look again under its lock.
+        with calendar_approval.confirm_lease().hold(calendar_approval.approval_key(candidate)) as free:
+            if not free:
+                raise calendar_gate.GateError("같은 일정의 승인을 처리하는 중 — 다음 틱에 재시도", 1)
+            previous = _saved(key)
+            if previous is not None and previous.get("status") != "pending":
+                return _decided(previous)
+            if existing is not None:
+                if previous is not None:
+                    _stand_down(previous, existing.record())
+                raise calendar_dedupe.AlreadyExists(existing)
+        if previous is not None:
             candidate = {**candidate, "created": previous["created"], "digest_day": previous.get("digest_day", day)}
+            if not readable and "known_event" in previous:
+                candidate["known_event"] = previous["known_event"]
         else:
             # Save before directory I/O so even a failed first binding is retryable.
             calendar_gate.persist_draft(candidate)
@@ -168,12 +186,69 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
             raise calendar_gate.GateError("다이제스트 승인 게시 실패 — 다음 틱에 재시도", 1) from error
 
 
+def _saved(key: str) -> DraftRecord | None:
+    path = calendar_gate._draft_path(key)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def _decided(record: DraftRecord) -> DraftRecord:
+    print(f"DIGEST-DECIDED id={record['id']} status={record.get('status')}")
+    print(card_line(record, None))
+    return record
+
+
+def _stand_down(waiting: DraftRecord, existing: Mapping[str, str]) -> None:
+    """An earlier draft of an event that is on the calendar by now (caller holds its approval key).
+
+    With a card out, ``known_event`` (outside the hash) makes its ✅ look for the event again by
+    this digest's rule (``calendar_dedupe.before_insert``) before it adds anything. A draft
+    whose card never went out is dropped, or the watcher would post that card on its next tick.
+    """
+    import calendar_approval
+    from calendar_pending import PendingConfirmStore
+
+    key = calendar_approval.approval_key(waiting)
+    posted = any(entry.key == key for entry in PendingConfirmStore().load())
+    if posted or calendar_approval.posting_journal().outstanding(key) is not None:
+        calendar_gate.persist_draft({**waiting, "known_event": dict(existing)})
+    else:
+        calendar_gate._draft_path(waiting["id"]).unlink()
+
+
 def retry(record: DraftRecord) -> None:
     """감시 워처의 재게시 — 실패는 이미 통지됐으므로 여기서는 로그만 남기고 다음 틱을 기다린다."""
+    import calendar_approval
+
     try:
-        _ = _publish(record)
+        # Same lock as ``submit``: a digest may be settling this draft since the watcher listed it.
+        with calendar_approval.confirm_lease().hold(f"digest-submit:{record['id']}") as owned:
+            current = _saved(record["id"]) if owned else None
+            if current is None or current.get("status") != "pending":
+                return
+            if current.get("known_event"):
+                _finish_known(current)
+            else:
+                _ = _publish(current)
     except _failures() as error:
         print(f"DIGEST-RETRY-FAIL draft={record['id']} error={type(error).__name__}", file=sys.stderr)
+
+
+def _finish_known(record: DraftRecord) -> None:
+    """Its event is on the calendar: adopt a card that did go out, never post a new one."""
+    import calendar_approval
+    import calendar_digest_recovery
+    from calendar_pending import PendingConfirmStore
+
+    calendar_digest_recovery.recover(record)
+    key = calendar_approval.approval_key(record)
+    if any(entry.key == key and entry.sha256 != record["sha256"] for entry in PendingConfirmStore().load()):
+        # A replacement stopped halfway: finish it, or the old card answers neither ✅ nor ⛔.
+        _ = _publish(record)
+        return
+    with calendar_approval.confirm_lease().hold(key) as free:
+        if free:
+            # The watcher may have sealed it meanwhile: a decided draft refuses to load and stays as it is.
+            _stand_down(calendar_gate.load_draft(record["id"]), record["known_event"])
 
 
 def _publish(candidate: DraftRecord) -> DraftRecord:

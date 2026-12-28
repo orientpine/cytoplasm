@@ -420,15 +420,16 @@ def _schedule_line(item: dict) -> str:
     skill) the line names the thread.
     """
     note = str(item["note"])
+    when = str(item.get("calendar_when") or "")
+    title = _clip(_sanitize_inline(str(item.get("calendar_title") or "")), _SUBJECT_LIMIT)
+    if note == "calendar-known":  # owner 2026-12-28: the event is there, so no card asks again
+        return f"🗓️ 이미 일정에 있음: {title}" + (f" · {when}" if when else "")
     if not note.startswith("calendar:"):
         return _SCHEDULE_CAUSE_KO.get(note, _SCHEDULE_CAUSE_UNKNOWN)
     url = str(item.get("calendar_card") or "")
     head = (f"🗓️ 일정 초안 → [승인 카드](<{url}>)" if url
             else "🗓️ 일정 초안 · 승인 카드는 그날 「캘린더 · 다이제스트」 스레드")
-    event = " ".join(part for part in (
-        str(item.get("calendar_when") or ""),
-        _clip(_sanitize_inline(str(item.get("calendar_title") or "")), _SUBJECT_LIMIT),
-    ) if part)
+    event = " ".join(part for part in (when, title) if part)
     return f"{head} · {event}" if event else head
 
 

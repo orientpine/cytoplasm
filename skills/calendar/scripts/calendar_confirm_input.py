@@ -31,6 +31,7 @@ class DraftRecord(TypedDict):
     approval_content: NotRequired[str]
     digest_day: NotRequired[str]
     digest_key: NotRequired[str]
+    known_event: NotRequired[dict[str, str]]
     dm_message_id: NotRequired[str]
 
 

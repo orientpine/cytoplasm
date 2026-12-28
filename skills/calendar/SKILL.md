@@ -1,7 +1,7 @@
 ---
 name: calendar
 description: "내 일정을 보거나 새로 잡거나 바꾸거나 지울 때 사용(상대와 시간 조율은 제외). cha 본인 Google 캘린더 관리 스킬 (gws CLI). 조회(list)는 즉시. 소유자 Discord 지시로 시작한 본인 내부 쓰기는 dori-gate를 거쳐 카드 없이 실행한다. 본인 아닌 참석자 초대·본인 소유가 아니거나 공개된 일정 쓰기는 기존 승인 카드의 ✅가 필요하다. 모호한 시간은 되묻는다. 라우팅: 상대 미지정 요청은 calendar 소유; 피어가 명시돼도 '정확한 단일 시각'이면 제목 토큰으로 보고 본인 단독 일정=calendar; 피어+범위+조율 의사면 coordination으로 ROUTING-REJECT(exit 4); 의도 모호(피어명만/시각+조율 충돌)는 ROUTING-CLARIFY(exit 4, fail-closed)로 되묻는다."
-version: 1.9.2
+version: 1.9.3
 author: autophagy-agents
 license: Apache-2.0
 platforms: [linux]
@@ -49,7 +49,7 @@ cha 본인의 Google 캘린더를 gws CLI(OAuth, W0-6)로 관리한다.
 
 동작:
 
-- **초안·카드**(`draft-create`, 다이제스트 포함): 같은 일정이 있으면 초안에 `duplicate_of`(해시 밖)를 남기고
+- **초안·카드**(`draft-create`, 다이제스트 제외): 같은 일정이 있으면 초안에 `duplicate_of`(해시 밖)를 남기고
   카드 v7부터 생성하지 않는다는 안내와 `이미 있음: <기존 제목> · <날짜 시각>`을 보여 준다. ✅ 해도 만들지 않는다.
   그날을 읽지 못하면 표시 없이 예전 카드(stderr `DUPLICATE-CHECK-UNAVAILABLE`) — 실행 직전 검사가 지킨다.
 - **실행 직전**(`confirm`·`owner-create`가 함께 지나는 `calendar_preflight.guarded_execute_draft`):
@@ -305,6 +305,16 @@ draft id, 결과, 사유뿐이다. 결과 통지는 `OwnerMessage` 봉투로 보
 - 이미 ✅/⛔ 로 결정된 일정(`executed`/`cancelled` 레코드)은 같은 메일이 다시 와도 **다시
   묻지 않는다**(`DIGEST-DECIDED`). 다이제스트 초안의 ⛔ 는 파일을 지우지 않고
   `cancelled` 로 남겨 그 사실을 기억한다.
+- **이미 캘린더에 있는 일정은 카드를 올리지 않는다(2026-12-28 소유자 지시)**: 카드를 만들기 전에 기본 캘린더와
+  소유자가 보는(selected) 다른 캘린더의 그날을 읽는다(`calendar_digest_known.py`). 같은 날 시작해 시간이 겹치고
+  제목 핵심어(날짜·장소·모임 종류 낱말·조사 제외)가 둘 이상 같되 한쪽이 다른 쪽에 모두 들어 있거나 셋 이상이면서
+  짧은 쪽의 2/3 이상 같으면(시작과 끝이 똑같을 때는 한쪽 제목이 다른 쪽에 모두 들어 있고 핵심어 하나만 같아도,
+  기본 캘린더에서는 실행 직전 검사가 같은 일정으로 볼 때도)
+  초안도 카드도 만들지 않고 `DIGEST-KNOWN event=<id> start=<ISO> end=<ISO> summary=<기존 제목>` 한 줄을 내고 exit 0 이다. 회차·번호·기호(1회/2회,
+  1호기/2호기, 과제 A/B), 한 글자만 다른 낱말(A과제/B과제)이나 직함 앞 이름이 다르면 다른 일정이다. 앞서 올라가 기다리는 카드가 있으면 그 초안에
+  `known_event`(해시 밖)를 남겨 ✅ 때 같은 기준으로 다시 읽고, 아직 있으면 만들지 않으며(`🔁 … 이미 있음`), 카드가 나가지 못한 초안은 지운다. 읽는 동안 처리된
+  ✅/⛔ 는 그대로 둔다. 읽지 못한 캘린더가 있고 나머지에서도 못 찾으면(stderr `DIGEST-KNOWN-CHECK-UNAVAILABLE`) 예전처럼 카드를 올린다.
+  위 「같은 일정은 다시 만들지 않음」의 엄격한 기준은 ✅ 뒤 실행 직전 검사에 그대로 쓴다.
 - 카드를 게시(또는 이미 결정된 일정을 확인)한 뒤 `DIGEST-CARD draft=<키> url=<카드 링크> start=<ISO> end=<ISO>
   summary=<제목>` 한 줄을 낸다. 메일 다이제스트가 이 줄로 메일 카드의 `🗓️ 일정 초안` 을 승인 카드
   링크와 일정 한 줄로 바꾼다. 링크는 `owner_message.discord_link` 로만 만들고, 카드 메시지 id 를
