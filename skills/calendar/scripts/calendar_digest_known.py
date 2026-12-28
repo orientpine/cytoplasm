@@ -36,10 +36,10 @@ READ_TIMEOUT_S: Final = 15
 READ_BUDGET_S: Final = 45  # no further calendar is opened after this
 _READ_ERRORS: Final = (calendar_gate.GateError, subprocess.TimeoutExpired, OSError)
 
-_PARTICLE = re.compile(r"(?<=[가-힣]{2}|\d[가-힣])(?:님)?(?:에서|까지|부터|으로|에|와|과)?$")
+_PARTICLE = re.compile(r"(?<=[가-힣]{2}|[\da-z][가-힣])(?:님)?(?:에서|까지|부터|으로|에|와|과)?$")
 _ORDINAL = re.compile(r"제?(\d+)(?:회차|회|차시|차|번째)")
 _DATE_OR_TIME = re.compile(r"(?:19|20)\d{2}(?:년도?)?|\d+(?:월|일|시|분|시간)|[월화수목금토일]요일")
-_PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실?)|.*(?:회의실|세미나실|강의실)\d*")
+_PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실)|\d{3,}호|.*(?:회의실|세미나실|강의실)\d*")
 _RANK = "초빙|석좌|명예|객원|겸임|특임|책임|선임|수석|연구|부|총"
 #: The name in "홍길동 교수", "홍길동교수", "홍길동 초빙교수" or "홍길동 연구실장".
 _PERSON = re.compile(
@@ -108,7 +108,7 @@ def _overlaps(first: tuple[Bound, Bound], second: tuple[Bound, Bound]) -> bool:
     if type(first[0]) is not type(second[0]):
         return False
     days = [bound.date() if isinstance(bound, datetime) else bound for bound in (first[0], second[0])]
-    return days[0] == days[1] and first[0] < second[1] and second[0] < first[1]
+    return days[0] == days[1] and (first == second or (first[0] < second[1] and second[0] < first[1]))
 
 
 def _declined(event: Mapping[str, object]) -> bool:

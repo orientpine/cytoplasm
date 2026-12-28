@@ -342,6 +342,8 @@ def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch)
     ("예시로봇 기술교류회 1차", "예시로봇 기술교류회 2차", False),
     ("탁구 레슨 (2/8)", "탁구 레슨 (3/8)", False),
     ("예시가속기 1호기 정기점검", "예시가속기 2호기 정기점검", False),
+    ("예시위성 1호 점검 준비", "예시위성 2호 점검 준비", False),
+    ("예시사업 보고 준비 (A동 301호)", "A동에서 예시사업 보고 준비", True),
     ("A1 장비 정기점검", "B2 장비 정기점검", False),
     ("예시과제 A 착수 준비", "예시과제 B 착수 준비", False),
     ("A과제 착수 준비 점검", "B과제 착수 준비 점검", False),
