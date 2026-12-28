@@ -200,6 +200,25 @@ def test_a_waiting_card_works_again_once_the_event_is_gone(flow, run_digest, fai
     assert bool(calendar_gate.list_drafts()[0].get("duplicate_of")) is bool(fail)
 
 
+@pytest.mark.parametrize(("title", "start", "end", "event", "found"), [
+    # All day: Calendar's date form with an exclusive end.
+    ("예시사업 결과보고서 제출 마감", {"date": "2026-10-01"}, {"date": "2026-10-02"},
+     {"summary": "예시사업 결과보고서 제출", "start": {"date": "2026-10-01"}, "end": {"date": "2026-10-02"}}, True),
+    ("예시사업 결과보고서 제출 마감", {"date": "2026-10-01"}, {"date": "2026-10-02"},
+     _event("예시사업 결과보고서 제출"), False),
+    # A shared calendar may answer in UTC; one word is enough only at the very same hours.
+    ("하모니데이", {"dateTime": "2026-10-01T08:30:00+09:00"}, {"dateTime": "2026-10-01T10:00:00+09:00"},
+     {"summary": "본부 하모니데이", "start": {"dateTime": "2026-09-30T23:30:00Z"},
+      "end": {"dateTime": "2026-10-01T01:00:00Z"}}, True),
+    ("하모니데이", {"dateTime": "2026-10-01T08:30:00+09:00"}, {"dateTime": "2026-10-01T10:00:00+09:00"},
+     _event("본부 하모니데이"), False),
+])
+def test_all_day_utc_and_one_word_events(title, start, end, event, found) -> None:
+    draft = {"summary": title, "argv": ["--json", json.dumps({"start": start, "end": end})]}
+
+    assert bool(known.match(draft, [{"id": "old-1", **event}])) is found
+
+
 def test_a_malformed_calendar_list_still_gets_the_card(run_digest, monkeypatch) -> None:
     monkeypatch.setattr(Calendar, "calendar_list", lambda _self: None)
 
