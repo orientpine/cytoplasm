@@ -216,21 +216,37 @@ def test_a_replacement_cut_off_halfway_is_still_finished(flow, run_digest, monke
     assert flow[6] == [] and pending() == ()
 
 
-@pytest.mark.parametrize(("fail", "added"), [(0, 1), (1, 0)])
-def test_a_waiting_card_works_again_once_the_event_is_gone(flow, run_digest, fail, added) -> None:
-    # Given a waiting card marked because the event was there, and then the event was removed.
+@pytest.mark.parametrize("later", [False, True])
+def test_a_waiting_card_adds_the_event_once_that_one_is_gone(flow, run_digest, monkeypatch, later) -> None:
+    # Given a waiting card, the event found on the calendar, and then removed (mailed again or not).
     run_digest({"primary": []})
     [entry] = pending()
-    run_digest({"primary": [_event(SHORT)]})
-    run_digest({"primary": []}, fail=fail)
+    days = {"primary": [_event(SHORT)]}
+    run_digest(days)
+    days["primary"].clear()
+    if later:
+        run_digest(days)
 
     flow[4][entry.dm_message_id] = "✅"
-    if not fail:
-        tick(flow)
+    tick(flow)
 
-    # Then ✅ adds it; while the calendar cannot be read the mark stays.
-    assert len(flow[6]) == added
-    assert bool(calendar_gate.list_drafts()[0].get("duplicate_of")) is bool(fail)
+    assert len(flow[6]) == 1 and pending() == ()
+
+
+def test_a_correction_during_an_unreadable_calendar_still_adds_nothing_twice(flow, run_digest, monkeypatch) -> None:
+    # Given a waiting card for an event found there, then a corrected mail while reads fail.
+    run_digest({"primary": []})
+    run_digest({"primary": [_event(SHORT)]})
+    monkeypatch.setattr(subprocess, "run", (failing := Calendar(subprocess.run, {"primary": []})))
+    failing.fail = 1
+    digest(flow, (MAIL.replace("12:00", "11:00"),))
+    failing.fail, failing.days = 0, {"primary": [_event(SHORT)]}
+
+    [entry] = pending()
+    flow[4][entry.dm_message_id] = "✅"
+    tick(flow)
+
+    assert flow[6] == [] and pending() == ()
 
 
 @pytest.mark.parametrize(("title", "start", "end", "event", "found"), [
@@ -311,6 +327,9 @@ def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch)
     ("예시가속기 1호기 정기점검", "예시가속기 2호기 정기점검", False),
     ("A1 장비 정기점검", "B2 장비 정기점검", False),
     ("예시과제 A 착수 준비", "예시과제 B 착수 준비", False),
+    ("A과제 착수 준비 점검", "B과제 착수 준비 점검", False),
+    ("예시과제 Ⅰ 착수 준비", "예시과제 Ⅱ 착수 준비", False),
+    ("예시사업 상반기 실적 점검", "예시사업 하반기 실적 점검", False),
     ("홍길동 교수 면담", "김철수 교수 면담", False),
     ("홍길동 교수 연구실 방문 면담", "김철수 교수 연구실 방문 면담", False),
     ("S1동 201호에서 예시사업 착수 보고", "예시사업 착수 보고 (S1동 201호)", True),

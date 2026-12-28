@@ -32,8 +32,6 @@ from calendar_confirm_input import DraftRecord
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from calendar_dedupe import Existing
-
     from automation.interop.discord_transport import SentMessage
 
 
@@ -172,14 +170,12 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
                 return _decided(previous)
             if existing is not None:
                 if previous is not None:
-                    _stand_down(previous, existing)
+                    _stand_down(previous, existing.record())
                 raise calendar_dedupe.AlreadyExists(existing)
-            if readable and previous is not None and "이미 있음" not in previous.get("approval_content", ""):
-                # The event is gone again, and the waiting card never spoke of it: ✅ adds it as shown.
-                previous = {name: value for name, value in previous.items() if name != "duplicate_of"}
-                calendar_gate.persist_draft(previous)
         if previous is not None:
             candidate = {**candidate, "created": previous["created"], "digest_day": previous.get("digest_day", day)}
+            if not readable and "known_event" in previous:
+                candidate["known_event"] = previous["known_event"]
         else:
             # Save before directory I/O so even a failed first binding is retryable.
             calendar_gate.persist_draft(candidate)
@@ -201,10 +197,11 @@ def _decided(record: DraftRecord) -> DraftRecord:
     return record
 
 
-def _stand_down(waiting: DraftRecord, existing: Existing) -> None:
+def _stand_down(waiting: DraftRecord, existing: Mapping[str, str]) -> None:
     """An earlier draft of an event that is on the calendar by now (caller holds its approval key).
 
-    With a card out, its ✅ must answer "이미 있음" instead of adding the event twice. A draft
+    With a card out, ``known_event`` (outside the hash) makes its ✅ look for the event again by
+    this digest's rule (``calendar_dedupe.before_insert``) before it adds anything. A draft
     whose card never went out is dropped, or the watcher would post that card on its next tick.
     """
     import calendar_approval
@@ -213,7 +210,7 @@ def _stand_down(waiting: DraftRecord, existing: Existing) -> None:
     key = calendar_approval.approval_key(waiting)
     posted = any(entry.key == key for entry in PendingConfirmStore().load())
     if posted or calendar_approval.posting_journal().outstanding(key) is not None:
-        calendar_gate.persist_draft({**waiting, "duplicate_of": existing.record()})
+        calendar_gate.persist_draft({**waiting, "known_event": dict(existing)})
     else:
         calendar_gate._draft_path(waiting["id"]).unlink()
 
@@ -221,12 +218,11 @@ def _stand_down(waiting: DraftRecord, existing: Existing) -> None:
 def retry(record: DraftRecord) -> None:
     """감시 워처의 재게시 — 실패는 이미 통지됐으므로 여기서는 로그만 남기고 다음 틱을 기다린다."""
     import calendar_approval
-    import calendar_dedupe
     import calendar_digest_recovery
     from calendar_pending import PendingConfirmStore
 
     try:
-        existing = calendar_dedupe.flagged(record)
+        existing = record.get("known_event")
         if existing is None:
             _ = _publish(record)
             return

@@ -11,7 +11,7 @@
   있거나 셋 이상이면서 짧은 쪽의 2/3 이상 겹친다.
 - 시작과 끝이 똑같으면 한쪽 제목이 다른 쪽에 모두 들어 있고 핵심어가 하나만 겹쳐도 같은 일정이다.
   기본 캘린더에서 실행 직전 검사가 막을 일정(`calendar_dedupe`)도 그렇다. 카드를 올려도 ✅ 가 아무것도 못 한다.
-- 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 직함 앞 이름이 서로 다르면 다른 일정이다.
+- 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 한 글자만 다른 낱말(A과제/B과제, 상반기/하반기), 직함 앞 이름이 서로 다르면 다른 일정이다.
 - 읽지 못한 캘린더가 있고 나머지에도 없으면 GateError — 부르는 쪽이 예전처럼 카드를 올린다.
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ _ORDINAL = re.compile(r"제?(\d+)(?:회차|회|차시|차|번째)")
 _DATE_OR_TIME = re.compile(r"(?:19|20)\d{2}(?:년도?)?|\d+(?:월|일|시|분|시간)|[월화수목금토일]요일")
 _PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실?)|.*(?:회의실|세미나실|강의실)\d*")
 _PERSON = re.compile(r"([가-힣]{2,4})\s*(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)")
+_ROMAN = re.compile(r"i{1,3}|iv|vi{0,3}|ix|x")
 _KIND = frozenset(
     "회의 미팅 세미나 교육 강의 강연 발표 행사 간담회 워크숍 워크샵 온라인 화상 원격 비대면 "
     "화상회의 원격회의 온라인회의 참석 예정 및 또는 관련 대상 안내 협의 논의".split()
@@ -58,16 +59,26 @@ def _key_words(title: str) -> tuple[frozenset[str], frozenset[str]]:
             marks.add(str(int(ordinal[1])))
         elif _DATE_OR_TIME.fullmatch(word) or _PLACE.fullmatch(word) or word in _KIND:
             continue
-        elif re.search(r"\d", word) or re.fullmatch(r"[a-z]", word):
+        elif re.search(r"\d", word) or re.fullmatch(r"[a-z]", word) or _ROMAN.fullmatch(word):
             marks.add(word)
         elif len(word) > 1:
             words.add(word)
     return frozenset(words), frozenset(marks)
 
 
+def _siblings(first: frozenset[str], second: frozenset[str]) -> bool:
+    """Each title has a word of its own one letter from the other's: A과제/B과제, 상반기/하반기."""
+    return any(
+        len(left) == len(right) and sum(a != b for a, b in zip(left, right, strict=True)) == 1
+        for left in first - second for right in second - first
+    )
+
+
 def similar_title(first: str, second: str) -> bool:
     (left, left_marks), (right, right_marks) = _key_words(first), _key_words(second)
     if left_marks and right_marks and not (left_marks <= right_marks or right_marks <= left_marks):
+        return False
+    if _siblings(left, right):
         return False
     people, others = (set(_PERSON.findall(unicodedata.normalize("NFKC", title))) for title in (first, second))
     if people and others and not people & others:

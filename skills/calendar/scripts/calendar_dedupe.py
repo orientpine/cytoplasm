@@ -204,10 +204,19 @@ def annotate(draft: dict) -> dict:
 
 
 def before_insert(draft: Mapping[str, object]) -> Existing | None:
-    """Execution time: the card's mark wins; otherwise read live (a failed read refuses)."""
+    """Execution time: the card's mark wins; otherwise read live (a failed read refuses).
+
+    A digest card whose event a later digest found on the calendar (``known_event``) is looked
+    up again by the digest's own rule, so it adds the event only if that one is gone.
+    """
     if not _checked(draft):
         return None
-    return flagged(draft) or find(draft)
+    marked = flagged(draft)
+    if marked is None and draft.get("known_event"):
+        import calendar_digest_known
+
+        marked = calendar_digest_known.find(draft)
+    return marked or find(draft)
 
 
 def record_skip(draft: Mapping[str, object], approval: calendar_gate.Approval, existing: Existing) -> None:
