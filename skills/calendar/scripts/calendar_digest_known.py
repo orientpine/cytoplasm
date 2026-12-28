@@ -10,6 +10,7 @@
 - 제목 핵심어(날짜·장소·모임 종류 낱말과 조사를 뺀 것)가 둘 이상 겹치고, 한쪽이 다른 쪽에 모두 들어
   있거나 셋 이상이면서 짧은 쪽의 2/3 이상 겹친다.
 - 시작과 끝이 똑같으면 한쪽 제목이 다른 쪽에 모두 들어 있고 핵심어가 하나만 겹쳐도 같은 일정이다.
+  기본 캘린더에서는 제목이 똑같으면 "팀 회의" 처럼 핵심어가 없어도 같은 일정이다.
 - 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 직함 앞 이름이 서로 다르면 다른 일정이다.
 - 읽기에 실패하면 거기서 멈추고 GateError — 부르는 쪽이 예전처럼 카드를 올린다.
 """
@@ -77,9 +78,15 @@ def similar_title(first: str, second: str) -> bool:
     return left <= right or right <= left or (shared > 2 and shared * 3 >= min(len(left), len(right)) * 2)
 
 
-def _contained_title(first: str, second: str) -> bool:
-    """One title inside the other, sharing a word that names the event ("회의" alone names none)."""
-    return calendar_dedupe.same_title(first, second) and bool(_key_words(first)[0] & _key_words(second)[0])
+def _contained_title(first: str, second: str, *, own: bool) -> bool:
+    """One title inside the other, sharing a word that names the event ("회의" alone names none).
+
+    On his ``own`` calendar the very same title is enough, however general ("팀 회의").
+    """
+    if not calendar_dedupe.same_title(first, second):
+        return False
+    identical = calendar_dedupe._words(first) == calendar_dedupe._words(second)
+    return (own and identical) or bool(_key_words(first)[0] & _key_words(second)[0])
 
 
 def _overlaps(first: tuple[Bound, Bound], second: tuple[Bound, Bound]) -> bool:
@@ -98,7 +105,9 @@ def _declined(event: Mapping[str, object]) -> bool:
     )
 
 
-def match(draft: Mapping[str, object], events: Sequence[Mapping[str, object]]) -> Existing | None:
+def match(
+    draft: Mapping[str, object], events: Sequence[Mapping[str, object]], *, own: bool,
+) -> Existing | None:
     """The live event this digest draft repeats; one with the very same hours is preferred."""
     start, end = calendar_dedupe._frozen_bounds(draft)
     if start is None or end is None:
@@ -113,7 +122,7 @@ def match(draft: Mapping[str, object], events: Sequence[Mapping[str, object]]) -
             continue
         same_hours = (begin, finish) == (start, end)
         summary = str(draft["summary"])
-        if not (similar_title(summary, title) or (same_hours and _contained_title(summary, title))):
+        if not (similar_title(summary, title) or (same_hours and _contained_title(summary, title, own=own))):
             continue
         found = Existing(event_id=event_id, summary=title, start=begin.isoformat(), end=finish.isoformat())
         if same_hours:
@@ -151,7 +160,7 @@ def find(draft: Mapping[str, object]) -> Existing | None:
     deadline = time.monotonic() + READ_BUDGET_S
     own, start = str(draft["calendar_id"]), str(draft["start"])
     try:
-        found = match(draft, calendar_dedupe.list_day_events(own, start, timeout=READ_TIMEOUT_S))
+        found = match(draft, calendar_dedupe.list_day_events(own, start, timeout=READ_TIMEOUT_S), own=True)
         if found is not None:
             return found
         for calendar_id in _other_calendars():
@@ -159,7 +168,8 @@ def find(draft: Mapping[str, object]) -> Existing | None:
                 continue
             if time.monotonic() > deadline:
                 raise calendar_gate.GateError("캘린더 조회가 오래 걸림", 6)
-            found = match(draft, calendar_dedupe.list_day_events(calendar_id, start, timeout=READ_TIMEOUT_S))
+            events = calendar_dedupe.list_day_events(calendar_id, start, timeout=READ_TIMEOUT_S)
+            found = match(draft, events, own=False)
             if found is not None:
                 return found
     except _READ_ERRORS as error:

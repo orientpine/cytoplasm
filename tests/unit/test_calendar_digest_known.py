@@ -248,7 +248,19 @@ def test_a_waiting_card_works_again_once_the_event_is_gone(flow, run_digest, fai
 def test_all_day_utc_and_one_word_events(title, start, end, event, found) -> None:
     draft = {"summary": title, "argv": ["--json", json.dumps({"start": start, "end": end})]}
 
-    assert bool(known.match(draft, [{"id": "old-1", **event}])) is found
+    assert bool(known.match(draft, [{"id": "old-1", **event}], own=True)) is found
+
+
+@pytest.mark.parametrize(("title", "own", "found"), [
+    ("팀 회의", True, True),
+    ("팀 회의", False, False),  # someone else's calendar: the same general words name no event of his
+    ("회의", True, False),
+])
+def test_an_identical_general_title_counts_only_on_his_own_calendar(title, own, found) -> None:
+    event = _event(title)
+    draft = {"summary": "팀 회의", "argv": ["--json", json.dumps({"start": event["start"], "end": event["end"]})]}
+
+    assert bool(known.match(draft, [event], own=own)) is found
 
 
 def test_a_malformed_calendar_list_still_gets_the_card(run_digest, monkeypatch) -> None:
