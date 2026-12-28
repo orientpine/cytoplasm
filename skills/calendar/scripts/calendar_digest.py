@@ -161,6 +161,9 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
             return previous
         existing = calendar_digest_known.find(candidate)
         if existing is not None:
+            if previous is not None:
+                # An earlier card still waits: its ✅ must answer "이미 있음", not add the event twice.
+                calendar_gate.persist_draft({**previous, "duplicate_of": existing.record()})
             raise calendar_dedupe.AlreadyExists(existing)
         if previous is not None:
             candidate = {**candidate, "created": previous["created"], "digest_day": previous.get("digest_day", day)}

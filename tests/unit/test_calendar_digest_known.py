@@ -12,7 +12,7 @@ from importlib import import_module
 import pytest
 
 from tests.unit.test_calendar_digest_daily_thread import calendar_env as calendar_env
-from tests.unit.test_calendar_digest_daily_thread import digest, pending, triage_digest
+from tests.unit.test_calendar_digest_daily_thread import digest, pending, tick, triage_digest
 from tests.unit.test_calendar_digest_daily_thread import flow as flow
 from tests.unit.test_calendar_single_live_request import calendar_gate
 
@@ -114,6 +114,22 @@ def test_an_unreadable_calendar_still_gets_the_card(run_digest, fail) -> None:
     assert lines[0].startswith("🗓️ 일정 초안")
 
 
+def test_an_older_waiting_card_no_longer_adds_the_event(flow, run_digest) -> None:
+    # Given a card that waits, and the owner then added the event by hand in other words.
+    run_digest({"primary": []})
+    [entry] = pending()
+
+    lines = run_digest({"primary": [_event(SHORT)]})
+    flow[4][entry.dm_message_id] = "✅"
+    tick(flow)
+
+    # Then no second card appears, and ✅ on the old one adds nothing and says why.
+    assert lines[0].startswith("🗓️ 이미 일정에 있음")
+    assert flow[6] == [] and pending() == ()
+    assert flow[2][-1]["message_reference"]["message_id"] == entry.dm_message_id
+    assert "이미 있음" in flow[2][-1]["content"]
+
+
 def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch) -> None:
     # Given reads that use up the time the digest leaves for this check.
     monkeypatch.setattr(known, "READ_BUDGET_S", -1)
@@ -131,6 +147,12 @@ def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch)
     ("A과제 회의", "B과제 회의", False),
     ("예시로봇 기술교류회 1차", "예시로봇 기술교류회 2차", False),
     ("탁구 레슨 (2/8)", "탁구 레슨 (3/8)", False),
+    ("예시가속기 1호기 정기점검", "예시가속기 2호기 정기점검", False),
+    ("A1 장비 정기점검", "B2 장비 정기점검", False),
+    ("예시과제 A 착수 준비", "예시과제 B 착수 준비", False),
+    ("홍길동 교수 면담", "김철수 교수 면담", False),
+    ("홍길동 교수 연구실 방문 면담", "김철수 교수 연구실 방문 면담", False),
+    ("S1동 201호에서 예시사업 착수 보고", "예시사업 착수 보고 (S1동 201호)", True),
     ("S1동 201호 참여연구원 보안교육", "S1동 201호 예시사업 착수회의", False),
 ])
 def test_similar_title_needs_shared_key_words_and_no_other_number(first, second, same) -> None:

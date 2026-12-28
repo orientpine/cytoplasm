@@ -7,8 +7,9 @@
 메일 카드에 "이미 일정에 있음" 한 줄이 남으므로 잘못 짚어도 소유자가 바로 볼 수 있다.
 
 - 기본 캘린더와 소유자가 보는(selected) 다른 캘린더에서, 같은 날(KST) 시작하고 시간이 겹치는 일정.
-- 제목 핵심어(날짜·장소·모임 종류 낱말과 조사를 뺀 것)가 둘 이상, 그리고 짧은 쪽의 2/3 이상 겹친다.
-- 회차·번호가 서로 다르면(1회/2회) 다른 일정이다.
+- 제목 핵심어(날짜·장소·모임 종류 낱말과 조사를 뺀 것)가 둘 이상 겹치고, 한쪽이 다른 쪽에 모두 들어
+  있거나 셋 이상이면서 짧은 쪽의 2/3 이상 겹친다.
+- 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 직함 앞 이름이 서로 다르면 다른 일정이다.
 - 읽기에 실패하면 거기서 멈추고 None — 예전처럼 카드를 올린다.
 """
 from __future__ import annotations
@@ -33,10 +34,11 @@ READ_TIMEOUT_S: Final = 15
 READ_BUDGET_S: Final = 45  # no further calendar is opened after this
 _READ_ERRORS: Final = (calendar_gate.GateError, subprocess.TimeoutExpired, OSError)
 
-_PARTICLE = re.compile(r"(?<=[가-힣]{2})(?:님)?(?:에서|까지|부터|으로|에|와|과)?$")
+_PARTICLE = re.compile(r"(?<=[가-힣]{2}|\d[가-힣])(?:님)?(?:에서|까지|부터|으로|에|와|과)?$")
 _ORDINAL = re.compile(r"제?(\d+)(?:회차|회|차시|차|번째)")
 _DATE_OR_TIME = re.compile(r"(?:19|20)\d{2}(?:년도?)?|\d+(?:월|일|시|분|시간)|[월화수목금토일]요일")
-_PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|[a-z]\d+|\d+(?:층|호).*|.*(?:회의실|세미나실|강의실)\d*")
+_PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실?)|.*(?:회의실|세미나실|강의실)\d*")
+_PERSON = re.compile(r"([가-힣]{2,4})\s*(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)")
 _KIND = frozenset(
     "회의 미팅 세미나 교육 강의 강연 발표 행사 간담회 워크숍 워크샵 온라인 화상 원격 비대면 "
     "화상회의 원격회의 온라인회의 참석 예정 및 또는 관련 대상 안내 협의 논의".split()
@@ -44,29 +46,34 @@ _KIND = frozenset(
 
 
 def _key_words(title: str) -> tuple[frozenset[str], frozenset[str]]:
-    """The words that say which event this is, and the numbers that tell its siblings apart."""
+    """The words that say which event this is, and the marks (1회, 2호기, A) that tell its siblings apart."""
     words: set[str] = set()
-    numbers: set[str] = set()
+    marks: set[str] = set()
     for raw in re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold()):
         word = _PARTICLE.sub("", raw)
         ordinal = _ORDINAL.fullmatch(word)
         if ordinal:
-            numbers.add(str(int(ordinal[1])))
+            marks.add(str(int(ordinal[1])))
         elif _DATE_OR_TIME.fullmatch(word) or _PLACE.fullmatch(word) or word in _KIND:
             continue
-        elif re.search(r"\d", word):
-            numbers.add(word)
+        elif re.search(r"\d", word) or re.fullmatch(r"[a-z]", word):
+            marks.add(word)
         elif len(word) > 1:
             words.add(word)
-    return frozenset(words), frozenset(numbers)
+    return frozenset(words), frozenset(marks)
 
 
 def similar_title(first: str, second: str) -> bool:
-    (left, left_no), (right, right_no) = _key_words(first), _key_words(second)
-    if left_no and right_no and not (left_no <= right_no or right_no <= left_no):
+    (left, left_marks), (right, right_marks) = _key_words(first), _key_words(second)
+    if left_marks and right_marks and not (left_marks <= right_marks or right_marks <= left_marks):
+        return False
+    people, others = (set(_PERSON.findall(unicodedata.normalize("NFKC", title))) for title in (first, second))
+    if people and others and not people & others:
         return False
     shared = len(left & right)
-    return shared >= 2 and shared * 3 >= min(len(left), len(right)) * 2
+    if shared < 2:
+        return False
+    return left <= right or right <= left or (shared > 2 and shared * 3 >= min(len(left), len(right)) * 2)
 
 
 def _overlaps(first: tuple[Bound, Bound], second: tuple[Bound, Bound]) -> bool:
