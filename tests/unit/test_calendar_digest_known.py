@@ -1,0 +1,138 @@
+"""The digest asks for no card when the event is already on the calendar (owner 2026-12-28).
+
+A newsletter named a seminar that the calendar already held under a differently worded title,
+and the digest posted an approval card for it again. Titles, ids and dates here are invented.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from importlib import import_module
+
+import pytest
+
+from tests.unit.test_calendar_digest_daily_thread import calendar_env as calendar_env
+from tests.unit.test_calendar_digest_daily_thread import digest, pending, triage_digest
+from tests.unit.test_calendar_digest_daily_thread import flow as flow
+from tests.unit.test_calendar_single_live_request import calendar_gate
+
+known = import_module("calendar_digest_known")
+
+MAIL = "2026-10-01 09:00~12:00 본관 대회의실에서 예시연구원 신입직원(AI 도우미) 채용 세미나 1회차"
+SHORT = "신입직원 채용 세미나 1회 (본관 대회의실)"
+LONG = "2026년 예시교육 신입직원(AI 도우미) 채용 세미나 1회차 (본관 대회의실)"
+
+
+def _event(title: str, start: str = "09:00", end: str = "12:00", **extra: object) -> dict[str, object]:
+    return {"id": "old-1", "summary": title, "status": "confirmed",
+            "start": {"dateTime": f"2026-10-01T{start}:00+09:00"},
+            "end": {"dateTime": f"2026-10-01T{end}:00+09:00"}, **extra}
+
+
+class Calendar:
+    """Answers the read-only calendar lists; every other command goes to the shared fixture."""
+
+    def __init__(self, inner, days: dict[str, list[dict[str, object]]]) -> None:
+        self.inner, self.days = inner, days
+        self.fail: BaseException | int = 0
+
+    def __call__(self, argv, **kwargs):
+        if argv[0] != "fixture-gws" or argv[3] != "list":
+            return self.inner(argv, **kwargs)
+        if isinstance(self.fail, BaseException):
+            raise self.fail
+        if self.fail:
+            return subprocess.CompletedProcess(argv, self.fail, "", "synthetic read failure")
+        if argv[2] == "calendarList":
+            items: list[dict[str, object]] = [
+                {"id": name, "selected": name != "hidden", "accessRole": "reader"} for name in self.days
+                if name != "primary"
+            ] + [{"id": "owner@example.invalid", "selected": True, "primary": True, "accessRole": "owner"}]
+        else:
+            items = self.days.get(json.loads(argv[argv.index("--params") + 1])["calendarId"], [])
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"items": items}), "")
+
+
+@pytest.fixture
+def run_digest(flow, monkeypatch: pytest.MonkeyPatch):
+    """Run the real digest -> calendar CLI over the given calendars; return the 🗓️ lines."""
+    edits: list[str] = []
+    monkeypatch.setattr(triage_digest.triage_confirm, "dm_owner", lambda _body: "m-1")
+    monkeypatch.setattr(triage_digest.triage_confirm, "edit_message",
+                        lambda _channel, _message, content: edits.append(content))
+    monkeypatch.setattr(triage_digest, "_flat_channel", lambda: "owner-channel")
+    monkeypatch.setattr(triage_digest, "_open_thread", lambda _now: "")
+
+    def run(days: dict[str, list[dict[str, object]]], *, fail: BaseException | int = 0) -> list[str]:
+        calendar = Calendar(subprocess.run, days)
+        calendar.fail = fail
+        monkeypatch.setattr(subprocess, "run", calendar)
+        digest(flow, (MAIL,))
+        return [line for line in edits[-1].splitlines() if line.startswith("🗓️")]
+
+    return run
+
+
+@pytest.mark.parametrize(("days", "line"), [
+    ({"primary": [_event(SHORT)]}, f"{SHORT} · 10/1(목) 09:00–12:00"),
+    # The other entry of the same case: same start, shorter hours, more words.
+    ({"primary": [_event(LONG, end="10:00")]}, f"{LONG} · 10/1(목) 09:00–10:00"),
+    # Both there: the one with the very same hours is named.
+    ({"primary": [_event(LONG, end="10:00"), _event(SHORT)]}, f"{SHORT} · 10/1(목) 09:00–12:00"),
+    ({"primary": [], "shared": [_event(SHORT)]}, f"{SHORT} · 10/1(목) 09:00–12:00"),
+])
+def test_an_event_already_there_gets_a_line_and_no_card(flow, run_digest, days, line) -> None:
+    lines = run_digest(days)
+
+    assert lines == [f"🗓️ 이미 일정에 있음: {line}"]
+    assert pending() == () and flow[1] == {}
+    # Nothing is stored either, so the watcher has no draft to post on its next tick.
+    assert calendar_gate.list_drafts() == []
+
+
+@pytest.mark.parametrize("days", [
+    {"primary": [_event("장비 시연 준비")]},
+    {"primary": [_event("신입직원 안전교육 (본관 대회의실)")]},
+    {"primary": [_event(SHORT.replace("1회", "2회"))]},
+    {"primary": [_event(SHORT, "13:00", "15:00")]},
+    {"primary": [_event(SHORT, status="cancelled")]},
+    {"primary": [_event(SHORT, attendees=[{"self": True, "responseStatus": "declined"}])]},
+    {"primary": [], "hidden": [_event(SHORT)]},
+])
+def test_another_matter_at_that_hour_still_gets_its_card(run_digest, days) -> None:
+    lines = run_digest(days)
+
+    assert len(pending()) == 1
+    assert lines[0].startswith("🗓️ 일정 초안")
+
+
+@pytest.mark.parametrize("fail", [1, subprocess.TimeoutExpired("fixture-gws", 15), OSError("synthetic")])
+def test_an_unreadable_calendar_still_gets_the_card(run_digest, fail) -> None:
+    lines = run_digest({"primary": [_event(SHORT)]}, fail=fail)
+
+    assert len(pending()) == 1
+    assert lines[0].startswith("🗓️ 일정 초안")
+
+
+def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch) -> None:
+    # Given reads that use up the time the digest leaves for this check.
+    monkeypatch.setattr(known, "READ_BUDGET_S", -1)
+
+    lines = run_digest({"primary": [], "shared": [_event(SHORT)]})
+
+    assert len(pending()) == 1
+    assert lines[0].startswith("🗓️ 일정 초안")
+
+
+@pytest.mark.parametrize(("first", "second", "same"), [
+    ("홍길동 교수님과 화상회의", "홍길동 교수와 화상회의", True),
+    ("(수) 홍길동 교수 세미나", "예시대 홍길동 교수 세미나", True),
+    ("팀 회의", "팀 회식", False),
+    ("A과제 회의", "B과제 회의", False),
+    ("예시로봇 기술교류회 1차", "예시로봇 기술교류회 2차", False),
+    ("탁구 레슨 (2/8)", "탁구 레슨 (3/8)", False),
+    ("S1동 201호 참여연구원 보안교육", "S1동 201호 예시사업 착수회의", False),
+])
+def test_similar_title_needs_shared_key_words_and_no_other_number(first, second, same) -> None:
+    assert known.similar_title(first, second) is same
+    assert known.similar_title(second, first) is same

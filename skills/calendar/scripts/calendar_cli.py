@@ -150,9 +150,15 @@ def _mail_all_day_undated() -> bool:
 
 
 def cmd_draft_create(args: argparse.Namespace) -> int:
-    record = import_module("calendar_dedupe").annotate(_build_create_draft(args))
+    calendar_dedupe = import_module("calendar_dedupe")
+    record = _build_create_draft(args)
+    if not args.digest_day:
+        record = calendar_dedupe.annotate(record)
     # 다이제스트 건(--digest-day)은 저장에서 끝나지 않고 그날 승인 스레드에 카드까지 올린다.
-    _print_draft(import_module("calendar_digest").submit(record, args.digest_day))
+    try:
+        _print_draft(import_module("calendar_digest").submit(record, args.digest_day))
+    except calendar_dedupe.AlreadyExists as found:
+        print(import_module("calendar_digest_known").known_line(found.existing))
     return 0
 
 

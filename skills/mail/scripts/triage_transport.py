@@ -102,6 +102,9 @@ _CARD_LINE = re.compile(
     r"^DIGEST-CARD draft=\S+ url=(?P<url>\S+) start=(?P<start>\S+) end=(?P<end>\S+) summary=(?P<title>.*)$",
     re.M,
 )
+_KNOWN_LINE = re.compile(
+    r"^DIGEST-KNOWN event=\S+ start=(?P<start>\S+) end=(?P<end>\S+) summary=(?P<title>.*)$", re.M,
+)
 
 
 def _with_card(note: str, stdout: str) -> ScheduleNote:
@@ -123,6 +126,9 @@ def _delegate_schedule(
         return ScheduleNote(proc_or_note)
     proc = proc_or_note
     if proc.returncode == 0:
+        known = _KNOWN_LINE.search(proc.stdout)
+        if known:  # already on the owner's calendar: no card was posted
+            return ScheduleNote("calendar-known", "", known["start"], known["end"], known["title"].strip())
         match = re.search(r"^DRAFT-CREATED id=(\w+)", proc.stdout, re.M)
         return _with_card(f"calendar:{match.group(1)}" if match else "calendar:unknown", proc.stdout)
     if proc.returncode == 5:

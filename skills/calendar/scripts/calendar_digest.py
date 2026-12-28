@@ -136,6 +136,7 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
 
     일정 동일성 키가 초안 id 다: 이미 결정된(executed/cancelled) 일정은 그 레코드를 그대로
     돌려주고 아무것도 게시하지 않으며, 미결 일정은 최신 내용으로 교체 게시된다.
+    그 밖에 캘린더에 이미 있는 일정이면 저장도 게시도 하지 않고 ``AlreadyExists`` 로 끝난다.
     게시가 끝나지 않으면 소유자에게 즉시 알리고 GateError 로 끝난다 — 저장된 초안은
     감시 워처가 다음 틱에 다시 게시한다(`retry`).
     """
@@ -143,6 +144,8 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
         calendar_gate.persist_draft(draft)
         return draft
     import calendar_approval
+    import calendar_dedupe
+    import calendar_digest_known
 
     key = event_key(draft)
     candidate: DraftRecord = {**draft, "id": key, "digest_key": key, "digest_day": date.fromisoformat(day).isoformat(),
@@ -151,12 +154,15 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
         if not owned:
             raise calendar_gate.GateError("같은 일정을 게시하는 중 — 다음 틱에 재시도", 1)
         path = calendar_gate._draft_path(key)
-        if path.exists():
-            previous: DraftRecord = json.loads(path.read_text(encoding="utf-8"))
-            if previous.get("status") != "pending":
-                print(f"DIGEST-DECIDED id={key} status={previous.get('status')}")
-                print(card_line(previous, None))
-                return previous
+        previous: DraftRecord | None = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        if previous is not None and previous.get("status") != "pending":
+            print(f"DIGEST-DECIDED id={key} status={previous.get('status')}")
+            print(card_line(previous, None))
+            return previous
+        existing = calendar_digest_known.find(candidate)
+        if existing is not None:
+            raise calendar_dedupe.AlreadyExists(existing)
+        if previous is not None:
             candidate = {**candidate, "created": previous["created"], "digest_day": previous.get("digest_day", day)}
         else:
             # Save before directory I/O so even a failed first binding is retryable.

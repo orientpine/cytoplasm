@@ -135,7 +135,9 @@ def duplicates(draft: Mapping[str, object], events: Sequence[Mapping[str, object
     return found
 
 
-def list_day_events(calendar_id: str, start: str) -> list[Mapping[str, object]]:
+def list_day_events(
+    calendar_id: str, start: str, *, timeout: int = calendar_gate.GWS_TIMEOUT_S,
+) -> list[Mapping[str, object]]:
     """Read the draft's first KST day from Google Calendar; a failed read refuses (fail-closed)."""
     day = datetime.fromisoformat(start).astimezone(calendar_core.KST).date()
     begin = datetime.combine(day, time.min, calendar_core.KST)
@@ -146,7 +148,7 @@ def list_day_events(calendar_id: str, start: str) -> list[Mapping[str, object]]:
     result = subprocess.run(  # noqa: S603 -- read-only list with fixed argv
         [calendar_gate.gws_bin(), "calendar", "events", "list", "--params",
          json.dumps(params, ensure_ascii=False, separators=(",", ":"), sort_keys=True)],
-        capture_output=True, text=True, timeout=calendar_gate.GWS_TIMEOUT_S, check=False,
+        capture_output=True, text=True, timeout=timeout, check=False,
         cwd=str(Path.home()),
     )
     if result.returncode != 0:
