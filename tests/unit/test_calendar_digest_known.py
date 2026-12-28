@@ -87,6 +87,8 @@ def run_digest(flow, monkeypatch: pytest.MonkeyPatch):
     ({"primary": [_event(LONG, end="10:00")]}, f"{LONG} · 10/1(목) 09:00–10:00"),
     # Both there: the one with the very same hours is named.
     ({"primary": [_event(LONG, end="10:00"), _event(SHORT)]}, f"{SHORT} · 10/1(목) 09:00–12:00"),
+    # The check before an insert would refuse this one, so a card could add nothing on ✅.
+    ({"primary": [_event("세미나")]}, "세미나 · 10/1(목) 09:00–12:00"),
     ({"primary": [], "shared": [_event(SHORT)]}, f"{SHORT} · 10/1(목) 09:00–12:00"),
 ])
 def test_an_event_already_there_gets_a_line_and_no_card(flow, run_digest, days, line) -> None:
@@ -106,8 +108,7 @@ def test_an_event_already_there_gets_a_line_and_no_card(flow, run_digest, days, 
     {"primary": [_event(SHORT, status="cancelled")]},
     {"primary": [_event(SHORT, attendees=[{"self": True, "responseStatus": "declined"}])]},
     {"primary": [], "hidden": [_event(SHORT)]},
-    # A bare meeting word at the very same hours names no event, on his calendar or a shared one.
-    {"primary": [_event("세미나")]},
+    # A bare meeting word at the very same hours names no event on a shared calendar.
     {"primary": [], "shared": [_event("세미나")]},
 ])
 def test_another_matter_at_that_hour_still_gets_its_card(run_digest, days) -> None:
@@ -254,13 +255,31 @@ def test_all_day_utc_and_one_word_events(title, start, end, event, found) -> Non
 @pytest.mark.parametrize(("title", "own", "found"), [
     ("팀 회의", True, True),
     ("팀 회의", False, False),  # someone else's calendar: the same general words name no event of his
-    ("회의", True, False),
+    ("회의", True, True),
+    ("회의", False, False),
 ])
-def test_an_identical_general_title_counts_only_on_his_own_calendar(title, own, found) -> None:
+def test_a_general_title_counts_only_where_the_insert_check_refuses_it(title, own, found) -> None:
     event = _event(title)
     draft = {"summary": "팀 회의", "argv": ["--json", json.dumps({"start": event["start"], "end": event["end"]})]}
 
     assert bool(known.match(draft, [event], own=own)) is found
+    # With a guest it is another event for that check, so the card goes out and ✅ adds it.
+    assert known.match(draft, [{**event, "attendees": [{"email": "guest@example.invalid"}]}], own=own) is None
+
+
+def test_one_unreadable_calendar_does_not_hide_a_match_on_another(run_digest, monkeypatch) -> None:
+    listed = known.calendar_dedupe.list_day_events
+
+    def broken_first(calendar_id, start, **options):
+        if calendar_id == "broken":
+            raise calendar_gate.GateError("synthetic read failure", 6)
+        return listed(calendar_id, start, **options)
+
+    monkeypatch.setattr(known.calendar_dedupe, "list_day_events", broken_first)
+
+    lines = run_digest({"primary": [], "broken": [], "shared": [_event(SHORT)]})
+
+    assert lines[0].startswith("🗓️ 이미 일정에 있음") and pending() == ()
 
 
 def test_a_malformed_calendar_list_still_gets_the_card(run_digest, monkeypatch) -> None:
