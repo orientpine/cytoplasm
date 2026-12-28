@@ -158,7 +158,11 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
         previous = _saved(key)
         if previous is not None and previous.get("status") != "pending":
             return _decided(previous)
-        existing = calendar_digest_known.find(candidate)
+        existing, readable = None, True
+        try:
+            existing = calendar_digest_known.find(candidate)
+        except calendar_gate.GateError:  # logged there; an unknown answer still asks him
+            readable = False
         # The read takes seconds and the watcher may seal ✅/⛔ meanwhile, so look again under its lock.
         with calendar_approval.confirm_lease().hold(calendar_approval.approval_key(candidate)) as free:
             if not free:
@@ -170,6 +174,10 @@ def submit(draft: DraftRecord, day: str) -> DraftRecord:
                 if previous is not None:
                     _stand_down(previous, existing)
                 raise calendar_dedupe.AlreadyExists(existing)
+            if readable and previous is not None and "이미 있음" not in previous.get("approval_content", ""):
+                # The event is gone again, and the waiting card never spoke of it: ✅ adds it as shown.
+                previous = {name: value for name, value in previous.items() if name != "duplicate_of"}
+                calendar_gate.persist_draft(previous)
         if previous is not None:
             candidate = {**candidate, "created": previous["created"], "digest_day": previous.get("digest_day", day)}
         else:
@@ -212,8 +220,20 @@ def _stand_down(waiting: DraftRecord, existing: Existing) -> None:
 
 def retry(record: DraftRecord) -> None:
     """감시 워처의 재게시 — 실패는 이미 통지됐으므로 여기서는 로그만 남기고 다음 틱을 기다린다."""
+    import calendar_approval
+    import calendar_dedupe
+    import calendar_digest_recovery
+
     try:
-        _ = _publish(record)
+        existing = calendar_dedupe.flagged(record)
+        if existing is None:
+            _ = _publish(record)
+            return
+        # Its event is on the calendar: adopt a card that did go out, never post a new one.
+        calendar_digest_recovery.recover(record)
+        with calendar_approval.confirm_lease().hold(calendar_approval.approval_key(record)) as free:
+            if free:
+                _stand_down(calendar_gate.load_draft(record["id"]), existing)
     except _failures() as error:
         print(f"DIGEST-RETRY-FAIL draft={record['id']} error={type(error).__name__}", file=sys.stderr)
 

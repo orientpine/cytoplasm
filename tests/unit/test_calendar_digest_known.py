@@ -169,6 +169,37 @@ def test_a_draft_whose_card_never_went_out_is_dropped(flow, run_digest) -> None:
     assert calendar_gate.list_drafts() == [] and pending() == () and flow[1] == {}
 
 
+@pytest.mark.parametrize(("failure", "cards"), [("before", 0), ("after", 1)])
+def test_an_unfinished_post_is_adopted_but_never_repeated(flow, run_digest, failure, cards) -> None:
+    # Given a post cut off with its reservation left: the card never arrived, or arrived unrecorded.
+    flow[5].append(failure)
+    run_digest({"primary": []})
+    [draft] = calendar_gate.list_drafts()
+    calendar_approval.posting_journal().reserve(calendar_approval.approval_key(draft), draft["sha256"], draft["created"])
+    run_digest({"primary": [_event(SHORT)]})
+
+    tick(flow)
+
+    assert len(flow[1]) == len(pending()) == len(calendar_gate.list_drafts()) == cards
+
+
+@pytest.mark.parametrize(("fail", "added"), [(0, 1), (1, 0)])
+def test_a_waiting_card_works_again_once_the_event_is_gone(flow, run_digest, fail, added) -> None:
+    # Given a waiting card marked because the event was there, and then the event was removed.
+    run_digest({"primary": []})
+    [entry] = pending()
+    run_digest({"primary": [_event(SHORT)]})
+    run_digest({"primary": []}, fail=fail)
+
+    flow[4][entry.dm_message_id] = "✅"
+    if not fail:
+        tick(flow)
+
+    # Then ✅ adds it; while the calendar cannot be read the mark stays.
+    assert len(flow[6]) == added
+    assert bool(calendar_gate.list_drafts()[0].get("duplicate_of")) is bool(fail)
+
+
 def test_a_malformed_calendar_list_still_gets_the_card(run_digest, monkeypatch) -> None:
     monkeypatch.setattr(Calendar, "calendar_list", lambda _self: None)
 

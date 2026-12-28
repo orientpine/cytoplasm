@@ -10,7 +10,7 @@
 - 제목 핵심어(날짜·장소·모임 종류 낱말과 조사를 뺀 것)가 둘 이상 겹치고, 한쪽이 다른 쪽에 모두 들어
   있거나 셋 이상이면서 짧은 쪽의 2/3 이상 겹친다.
 - 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 직함 앞 이름이 서로 다르면 다른 일정이다.
-- 읽기에 실패하면 거기서 멈추고 None — 예전처럼 카드를 올린다.
+- 읽기에 실패하면 거기서 멈추고 GateError — 부르는 쪽이 예전처럼 카드를 올린다.
 """
 from __future__ import annotations
 
@@ -138,7 +138,10 @@ def _other_calendars() -> list[str]:
 
 
 def find(draft: Mapping[str, object]) -> Existing | None:
-    """The event already on the calendar, or None (none, or unreadable): then the card is posted."""
+    """The event already on the calendar, or None when every calendar was read and holds none.
+
+    An unreadable calendar raises ``GateError``; the caller then posts the card.
+    """
     deadline = time.monotonic() + READ_BUDGET_S
     own, start = str(draft["calendar_id"]), str(draft["start"])
     try:
@@ -155,6 +158,7 @@ def find(draft: Mapping[str, object]) -> Existing | None:
                 return found
     except _READ_ERRORS as error:
         print(f"DIGEST-KNOWN-CHECK-UNAVAILABLE error={type(error).__name__}", file=sys.stderr)
+        raise calendar_gate.GateError("이미 있는 일정인지 확인하지 못함", 6) from error
     return None
 
 
