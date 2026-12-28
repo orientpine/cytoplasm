@@ -9,6 +9,7 @@
 - 기본 캘린더와 소유자가 보는(selected) 다른 캘린더에서, 같은 날(KST) 시작하고 시간이 겹치는 일정.
 - 제목 핵심어(날짜·장소·모임 종류 낱말과 조사를 뺀 것)가 둘 이상 겹치고, 한쪽이 다른 쪽에 모두 들어
   있거나 셋 이상이면서 짧은 쪽의 2/3 이상 겹친다.
+- 시작과 끝이 똑같으면 한쪽 제목이 다른 쪽에 모두 들어 있고 핵심어가 하나만 겹쳐도 같은 일정이다.
 - 회차·번호·기호(1회/2회, 1호기/2호기, 과제 A/B)나 직함 앞 이름이 서로 다르면 다른 일정이다.
 - 읽기에 실패하면 거기서 멈추고 GateError — 부르는 쪽이 예전처럼 카드를 올린다.
 """
@@ -76,6 +77,11 @@ def similar_title(first: str, second: str) -> bool:
     return left <= right or right <= left or (shared > 2 and shared * 3 >= min(len(left), len(right)) * 2)
 
 
+def _contained_title(first: str, second: str) -> bool:
+    """One title inside the other, sharing a word that names the event ("회의" alone names none)."""
+    return calendar_dedupe.same_title(first, second) and bool(_key_words(first)[0] & _key_words(second)[0])
+
+
 def _overlaps(first: tuple[Bound, Bound], second: tuple[Bound, Bound]) -> bool:
     """Same kind (timed or all-day), same KST start day, and some shared time."""
     if type(first[0]) is not type(second[0]):
@@ -107,7 +113,7 @@ def match(draft: Mapping[str, object], events: Sequence[Mapping[str, object]]) -
             continue
         same_hours = (begin, finish) == (start, end)
         summary = str(draft["summary"])
-        if not (similar_title(summary, title) or (same_hours and calendar_dedupe.same_title(summary, title))):
+        if not (similar_title(summary, title) or (same_hours and _contained_title(summary, title))):
             continue
         found = Existing(event_id=event_id, summary=title, start=begin.isoformat(), end=finish.isoformat())
         if same_hours:

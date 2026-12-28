@@ -8,13 +8,14 @@ from __future__ import annotations
 import json
 import subprocess
 from importlib import import_module
+from urllib.error import URLError
 
 import pytest
 
 from tests.unit.test_calendar_digest_daily_thread import calendar_env as calendar_env
 from tests.unit.test_calendar_digest_daily_thread import digest, pending, tick, triage_digest
 from tests.unit.test_calendar_digest_daily_thread import flow as flow
-from tests.unit.test_calendar_single_live_request import calendar_gate
+from tests.unit.test_calendar_single_live_request import calendar_confirm, calendar_gate
 
 known = import_module("calendar_digest_known")
 calendar_approval = import_module("calendar_approval")
@@ -105,6 +106,9 @@ def test_an_event_already_there_gets_a_line_and_no_card(flow, run_digest, days, 
     {"primary": [_event(SHORT, status="cancelled")]},
     {"primary": [_event(SHORT, attendees=[{"self": True, "responseStatus": "declined"}])]},
     {"primary": [], "hidden": [_event(SHORT)]},
+    # A bare meeting word at the very same hours names no event, on his calendar or a shared one.
+    {"primary": [_event("세미나")]},
+    {"primary": [], "shared": [_event("세미나")]},
 ])
 def test_another_matter_at_that_hour_still_gets_its_card(run_digest, days) -> None:
     lines = run_digest(days)
@@ -181,6 +185,34 @@ def test_an_unfinished_post_is_adopted_but_never_repeated(flow, run_digest, fail
     tick(flow)
 
     assert len(flow[1]) == len(pending()) == len(calendar_gate.list_drafts()) == cards
+
+
+def test_a_replacement_cut_off_halfway_is_still_finished(flow, run_digest, monkeypatch) -> None:
+    # Given a corrected mail whose old card could not be deleted, and then the event found there.
+    run_digest({"primary": []})
+    [old] = pending()
+    api = calendar_confirm._api
+
+    def undeletable(method, path, payload=None):
+        if method == "DELETE":
+            raise URLError("offline delete failed")
+        return api(method, path, payload)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(calendar_confirm, "_api", undeletable)
+        digest(flow, (MAIL.replace("12:00", "11:00"),))
+    [draft] = calendar_gate.list_drafts()
+    assert draft["sha256"] != pending()[0].sha256 == old.sha256
+    run_digest({"primary": [_event(SHORT)]})
+
+    tick(flow)
+
+    # Then one card is left, it matches the draft, and its ✅ adds nothing.
+    [card] = pending()
+    assert card.sha256 == draft["sha256"]
+    flow[4][card.dm_message_id] = "✅"
+    tick(flow)
+    assert flow[6] == [] and pending() == ()
 
 
 @pytest.mark.parametrize(("fail", "added"), [(0, 1), (1, 0)])

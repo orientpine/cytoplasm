@@ -223,6 +223,7 @@ def retry(record: DraftRecord) -> None:
     import calendar_approval
     import calendar_dedupe
     import calendar_digest_recovery
+    from calendar_pending import PendingConfirmStore
 
     try:
         existing = calendar_dedupe.flagged(record)
@@ -231,7 +232,12 @@ def retry(record: DraftRecord) -> None:
             return
         # Its event is on the calendar: adopt a card that did go out, never post a new one.
         calendar_digest_recovery.recover(record)
-        with calendar_approval.confirm_lease().hold(calendar_approval.approval_key(record)) as free:
+        key = calendar_approval.approval_key(record)
+        if any(entry.key == key and entry.sha256 != record["sha256"] for entry in PendingConfirmStore().load()):
+            # A replacement stopped halfway: finish it, or the old card answers neither ✅ nor ⛔.
+            _ = _publish(record)
+            return
+        with calendar_approval.confirm_lease().hold(key) as free:
             if free:
                 _stand_down(calendar_gate.load_draft(record["id"]), existing)
     except _failures() as error:
