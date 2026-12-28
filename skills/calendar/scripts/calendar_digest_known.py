@@ -40,8 +40,11 @@ _PARTICLE = re.compile(r"(?<=[가-힣]{2}|\d[가-힣])(?:님)?(?:에서|까지|�
 _ORDINAL = re.compile(r"제?(\d+)(?:회차|회|차시|차|번째)")
 _DATE_OR_TIME = re.compile(r"(?:19|20)\d{2}(?:년도?)?|\d+(?:월|일|시|분|시간)|[월화수목금토일]요일")
 _PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실?)|.*(?:회의실|세미나실|강의실)\d*")
-#: The name in "홍길동 교수", "홍길동 초빙교수" or "홍길동 연구실장".
-_PERSON = re.compile(r"(?<![가-힣])([가-힣]{2,4})(?:\s+[가-힣]{0,3}|)(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)")
+_RANK = "초빙|석좌|명예|객원|겸임|특임|책임|선임|수석|연구|부|총"
+#: The name in "홍길동 교수", "홍길동교수", "홍길동 초빙교수" or "홍길동 연구실장".
+_PERSON = re.compile(
+    rf"(?<![가-힣])([가-힣]{{2,4}}?)\s*(?:{_RANK})?(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)"
+)
 _ROMAN = re.compile(r"i{1,3}|iv|vi{0,3}|ix|x")
 _KIND = frozenset(
     "회의 미팅 세미나 교육 강의 강연 발표 행사 간담회 워크숍 워크샵 온라인 화상 원격 비대면 "
@@ -67,6 +70,11 @@ def _key_words(title: str) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(words), frozenset(marks)
 
 
+def _people(title: str) -> set[str]:
+    names = _PERSON.findall(unicodedata.normalize("NFKC", title))
+    return {name for name in names if name not in _RANK.split("|") and name not in _KIND and not _PLACE.fullmatch(name)}
+
+
 def _siblings(first: frozenset[str], second: frozenset[str]) -> bool:
     """Each title has a word of its own one letter from the other's: A과제/B과제, 상반기/하반기."""
     return any(
@@ -81,7 +89,7 @@ def similar_title(first: str, second: str) -> bool:
         return False
     if _siblings(left, right):
         return False
-    people, others = (set(_PERSON.findall(unicodedata.normalize("NFKC", title))) for title in (first, second))
+    people, others = _people(first), _people(second)
     if people and others and not people & others:
         return False
     shared = len(left & right)

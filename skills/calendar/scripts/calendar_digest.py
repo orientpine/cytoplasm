@@ -218,28 +218,37 @@ def _stand_down(waiting: DraftRecord, existing: Mapping[str, str]) -> None:
 def retry(record: DraftRecord) -> None:
     """감시 워처의 재게시 — 실패는 이미 통지됐으므로 여기서는 로그만 남기고 다음 틱을 기다린다."""
     import calendar_approval
+
+    try:
+        # Same lock as ``submit``: a digest may be settling this draft since the watcher listed it.
+        with calendar_approval.confirm_lease().hold(f"digest-submit:{record['id']}") as owned:
+            current = _saved(record["id"]) if owned else None
+            if current is None or current.get("status") != "pending":
+                return
+            if current.get("known_event"):
+                _finish_known(current)
+            else:
+                _ = _publish(current)
+    except _failures() as error:
+        print(f"DIGEST-RETRY-FAIL draft={record['id']} error={type(error).__name__}", file=sys.stderr)
+
+
+def _finish_known(record: DraftRecord) -> None:
+    """Its event is on the calendar: adopt a card that did go out, never post a new one."""
+    import calendar_approval
     import calendar_digest_recovery
     from calendar_pending import PendingConfirmStore
 
-    try:
-        if not record.get("known_event"):
-            _ = _publish(record)
-            return
-        # Its event is on the calendar: adopt a card that did go out, never post a new one.
-        calendar_digest_recovery.recover(record)
-        key = calendar_approval.approval_key(record)
-        if any(entry.key == key and entry.sha256 != record["sha256"] for entry in PendingConfirmStore().load()):
-            # A replacement stopped halfway: finish it, or the old card answers neither ✅ nor ⛔.
-            _ = _publish(record)
-            return
-        with calendar_approval.confirm_lease().hold(key) as free:
-            if free:
-                # Read again under the lock: a decided or dropped draft refuses here and stays as it is.
-                fresh = calendar_gate.load_draft(record["id"])
-                if fresh.get("known_event"):
-                    _stand_down(fresh, fresh["known_event"])
-    except _failures() as error:
-        print(f"DIGEST-RETRY-FAIL draft={record['id']} error={type(error).__name__}", file=sys.stderr)
+    calendar_digest_recovery.recover(record)
+    key = calendar_approval.approval_key(record)
+    if any(entry.key == key and entry.sha256 != record["sha256"] for entry in PendingConfirmStore().load()):
+        # A replacement stopped halfway: finish it, or the old card answers neither ✅ nor ⛔.
+        _ = _publish(record)
+        return
+    with calendar_approval.confirm_lease().hold(key) as free:
+        if free:
+            # The watcher may have sealed it meanwhile: a decided draft refuses to load and stays as it is.
+            _stand_down(calendar_gate.load_draft(record["id"]), record["known_event"])
 
 
 def _publish(candidate: DraftRecord) -> DraftRecord:

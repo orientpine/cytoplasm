@@ -216,6 +216,20 @@ def test_a_replacement_cut_off_halfway_is_still_finished(flow, run_digest, monke
     assert flow[6] == [] and pending() == ()
 
 
+def test_a_retry_from_an_older_listing_posts_nothing(flow, run_digest) -> None:
+    # Given a cut-off post, listed by the watcher just before the digest finds its event.
+    flow[5].append("before")
+    run_digest({"primary": []})
+    [listed] = calendar_gate.list_drafts()
+    calendar_approval.posting_journal().reserve(
+        calendar_approval.approval_key(listed), listed["sha256"], listed["created"])
+    run_digest({"primary": [_event(SHORT)]})
+
+    import_module("calendar_digest").retry(listed)
+
+    assert flow[1] == {} and pending() == () and calendar_gate.list_drafts() == []
+
+
 @pytest.mark.parametrize("later", [False, True])
 def test_a_waiting_card_adds_the_event_once_that_one_is_gone(flow, run_digest, monkeypatch, later) -> None:
     # Given a waiting card, the event found on the calendar, and then removed (mailed again or not).
@@ -338,6 +352,10 @@ def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch)
     ("홍길동 연구실장 연구실 방문 면담", "김철수 연구실장 연구실 방문 면담", False),
     ("홍길동 부원장 연구실 방문 면담", "김철수 부원장 연구실 방문 면담", False),
     ("홍길동 초빙교수 연구실 방문 면담", "홍길동 교수 연구실 방문 면담", True),
+    ("예시대 홍길동교수 연구실 방문 면담", "예시대 김철수교수 연구실 방문 면담", False),
+    # Written together the words differ too much to be sure, so he is asked.
+    ("예시대 홍길동교수 연구실 방문 면담", "홍길동 교수 연구실 방문 면담", False),
+    ("본관 대회의실 원장 예시사업 점검", "2층 회의실 원장 예시사업 점검", True),
     ("예시대 홍길동 교수 연구실 방문", "홍길동 교수 연구실 방문", True),
     ("예시로봇 기술교류회 1회", "예시로봇 기술교류회 2회 (10/1)", False),
     ("홍길동 교수 연구실 방문 면담", "김철수 교수 연구실 방문 면담", False),
