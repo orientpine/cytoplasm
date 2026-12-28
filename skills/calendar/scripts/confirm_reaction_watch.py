@@ -170,10 +170,10 @@ def _executed_notice(record: Mapping[str, object], draft_id: str) -> str:
 
 
 def _duplicate_notice(record: Mapping[str, object], draft_id: str) -> str:
-    """Masked like every result: the card above already shows which event exists."""
+    """Masked like every result; it covers the digest's match, which may only overlap in time."""
     return (
         f"🔁 캘린더 {_action_label(record)} 안 함 (draft {draft_id}) — 이미 있음: "
-        "같은 시각에 같은 일정이 있어 새로 만들지 않았습니다."
+        "겹치는 시간에 같은 일정으로 보이는 일정이 있어 새로 만들지 않았습니다."
     )
 
 

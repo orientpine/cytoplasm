@@ -17,6 +17,7 @@ from tests.unit.test_calendar_digest_daily_thread import flow as flow
 from tests.unit.test_calendar_single_live_request import calendar_gate
 
 known = import_module("calendar_digest_known")
+calendar_approval = import_module("calendar_approval")
 
 MAIL = "2026-10-01 09:00~12:00 본관 대회의실에서 예시연구원 신입직원(AI 도우미) 채용 세미나 1회차"
 SHORT = "신입직원 채용 세미나 1회 (본관 대회의실)"
@@ -35,6 +36,7 @@ class Calendar:
     def __init__(self, inner, days: dict[str, list[dict[str, object]]]) -> None:
         self.inner, self.days = inner, days
         self.fail: BaseException | int = 0
+        self.during_read = lambda: None
 
     def __call__(self, argv, **kwargs):
         if argv[0] != "fixture-gws" or argv[3] != "list":
@@ -43,14 +45,18 @@ class Calendar:
             raise self.fail
         if self.fail:
             return subprocess.CompletedProcess(argv, self.fail, "", "synthetic read failure")
+        self.during_read()
         if argv[2] == "calendarList":
-            items: list[dict[str, object]] = [
-                {"id": name, "selected": name != "hidden", "accessRole": "reader"} for name in self.days
-                if name != "primary"
-            ] + [{"id": "owner@example.invalid", "selected": True, "primary": True, "accessRole": "owner"}]
+            items = self.calendar_list()
         else:
             items = self.days.get(json.loads(argv[argv.index("--params") + 1])["calendarId"], [])
         return subprocess.CompletedProcess(argv, 0, json.dumps({"items": items}), "")
+
+    def calendar_list(self) -> list[dict[str, object]] | None:
+        return [
+            {"id": name, "selected": name != "hidden", "accessRole": "reader"}
+            for name in self.days if name != "primary"
+        ] + [{"id": "owner@example.invalid", "selected": True, "primary": True, "accessRole": "owner"}]
 
 
 @pytest.fixture
@@ -63,9 +69,10 @@ def run_digest(flow, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(triage_digest, "_flat_channel", lambda: "owner-channel")
     monkeypatch.setattr(triage_digest, "_open_thread", lambda _now: "")
 
-    def run(days: dict[str, list[dict[str, object]]], *, fail: BaseException | int = 0) -> list[str]:
+    def run(days: dict[str, list[dict[str, object]]], *, fail: BaseException | int = 0,
+            during_read=lambda: None) -> list[str]:
         calendar = Calendar(subprocess.run, days)
-        calendar.fail = fail
+        calendar.fail, calendar.during_read = fail, during_read
         monkeypatch.setattr(subprocess, "run", calendar)
         digest(flow, (MAIL,))
         return [line for line in edits[-1].splitlines() if line.startswith("🗓️")]
@@ -128,6 +135,47 @@ def test_an_older_waiting_card_no_longer_adds_the_event(flow, run_digest) -> Non
     assert flow[6] == [] and pending() == ()
     assert flow[2][-1]["message_reference"]["message_id"] == entry.dm_message_id
     assert "이미 있음" in flow[2][-1]["content"]
+
+
+@pytest.mark.parametrize("status", ["executed", "cancelled"])
+@pytest.mark.parametrize("day", [[], [_event(SHORT)]])
+def test_a_decision_made_during_the_read_is_kept(flow, run_digest, status, day) -> None:
+    # Given a waiting card whose ✅ or ⛔ the watcher seals while the digest reads the calendar.
+    run_digest({"primary": []})
+    [draft] = calendar_gate.list_drafts()
+    posts = flow[0].posts
+
+    def seal() -> None:
+        calendar_gate.write_json(calendar_gate._draft_path(draft["id"]), {**draft, "status": status})
+
+    run_digest({"primary": day}, during_read=seal)
+
+    # Then the decision stands and nothing is asked again.
+    assert [row["status"] for row in calendar_gate.list_drafts()] == [status]
+    assert flow[0].posts == posts and flow[3] == []
+
+
+def test_a_draft_whose_card_never_went_out_is_dropped(flow, run_digest) -> None:
+    # Given a first publication that failed, so the watcher would post the card on its next tick.
+    flow[5].append("before")
+    run_digest({"primary": []})
+    assert pending() == () and len(calendar_gate.list_drafts()) == 1
+    calendar_approval.posting_journal().clear(calendar_approval.approval_key(calendar_gate.list_drafts()[0]))
+
+    lines = run_digest({"primary": [_event(SHORT)]})
+    tick(flow)
+
+    assert lines[0].startswith("🗓️ 이미 일정에 있음")
+    assert calendar_gate.list_drafts() == [] and pending() == () and flow[1] == {}
+
+
+def test_a_malformed_calendar_list_still_gets_the_card(run_digest, monkeypatch) -> None:
+    monkeypatch.setattr(Calendar, "calendar_list", lambda _self: None)
+
+    lines = run_digest({"primary": []})
+
+    assert len(pending()) == 1
+    assert lines[0].startswith("🗓️ 일정 초안")
 
 
 def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch) -> None:

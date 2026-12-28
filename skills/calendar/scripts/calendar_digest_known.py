@@ -128,6 +128,8 @@ def _other_calendars() -> list[str]:
         items = json.loads(result.stdout or "{}").get("items", [])
     except (json.JSONDecodeError, AttributeError) as error:
         raise calendar_gate.GateError("캘린더 목록 조회 결과를 읽을 수 없습니다", 6) from error
+    if not isinstance(items, list):
+        raise calendar_gate.GateError("캘린더 목록 조회 결과를 읽을 수 없습니다", 6)
     return [
         item["id"] for item in items if isinstance(item, Mapping) and isinstance(item.get("id"), str)
         and item.get("selected") is True and item.get("primary") is not True
