@@ -106,7 +106,7 @@ def test_an_event_already_there_gets_a_line_and_no_card(flow, run_digest, days, 
     {"primary": [_event(SHORT.replace("1회", "2회"))]},
     {"primary": [_event(SHORT, "13:00", "15:00")]},
     {"primary": [_event(SHORT, status="cancelled")]},
-    {"primary": [_event(SHORT, attendees=[{"self": True, "responseStatus": "declined"}])]},
+    {"primary": [_event(LONG, attendees=[{"self": True, "responseStatus": "declined"}])]},
     {"primary": [], "hidden": [_event(SHORT)]},
     # A bare meeting word at the very same hours names no event on a shared calendar.
     {"primary": [], "shared": [_event("세미나")]},
@@ -279,6 +279,9 @@ def test_a_general_title_counts_only_where_the_insert_check_refuses_it(title, ow
     draft = {"summary": "팀 회의", "argv": ["--json", json.dumps({"start": event["start"], "end": event["end"]})]}
 
     assert bool(known.match(draft, [event], own=own)) is found
+    # Declined by him or not, the check before an insert decides on his own calendar.
+    refused = {**event, "attendees": [{"self": True, "responseStatus": "declined"}]}
+    assert bool(known.match(draft, [refused], own=own)) is (own and found)
     # With a guest it is another event for that check, so the card goes out and ✅ adds it.
     assert known.match(draft, [{**event, "attendees": [{"email": "guest@example.invalid"}]}], own=own) is None
 
@@ -331,6 +334,12 @@ def test_slow_calendars_stop_the_check_and_get_the_card(run_digest, monkeypatch)
     ("예시과제 Ⅰ 착수 준비", "예시과제 Ⅱ 착수 준비", False),
     ("예시사업 상반기 실적 점검", "예시사업 하반기 실적 점검", False),
     ("홍길동 교수 면담", "김철수 교수 면담", False),
+    ("홍길동 초빙교수 연구실 방문 면담", "김철수 초빙교수 연구실 방문 면담", False),
+    ("홍길동 연구실장 연구실 방문 면담", "김철수 연구실장 연구실 방문 면담", False),
+    ("홍길동 부원장 연구실 방문 면담", "김철수 부원장 연구실 방문 면담", False),
+    ("홍길동 초빙교수 연구실 방문 면담", "홍길동 교수 연구실 방문 면담", True),
+    ("예시대 홍길동 교수 연구실 방문", "홍길동 교수 연구실 방문", True),
+    ("예시로봇 기술교류회 1회", "예시로봇 기술교류회 2회 (10/1)", False),
     ("홍길동 교수 연구실 방문 면담", "김철수 교수 연구실 방문 면담", False),
     ("S1동 201호에서 예시사업 착수 보고", "예시사업 착수 보고 (S1동 201호)", True),
     ("S1동 201호 참여연구원 보안교육", "S1동 201호 예시사업 착수회의", False),

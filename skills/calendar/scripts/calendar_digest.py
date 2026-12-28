@@ -222,8 +222,7 @@ def retry(record: DraftRecord) -> None:
     from calendar_pending import PendingConfirmStore
 
     try:
-        existing = record.get("known_event")
-        if existing is None:
+        if not record.get("known_event"):
             _ = _publish(record)
             return
         # Its event is on the calendar: adopt a card that did go out, never post a new one.
@@ -235,7 +234,10 @@ def retry(record: DraftRecord) -> None:
             return
         with calendar_approval.confirm_lease().hold(key) as free:
             if free:
-                _stand_down(calendar_gate.load_draft(record["id"]), existing)
+                # Read again under the lock: a decided or dropped draft refuses here and stays as it is.
+                fresh = calendar_gate.load_draft(record["id"])
+                if fresh.get("known_event"):
+                    _stand_down(fresh, fresh["known_event"])
     except _failures() as error:
         print(f"DIGEST-RETRY-FAIL draft={record['id']} error={type(error).__name__}", file=sys.stderr)
 

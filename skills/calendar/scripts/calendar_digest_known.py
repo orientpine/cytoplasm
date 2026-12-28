@@ -40,7 +40,8 @@ _PARTICLE = re.compile(r"(?<=[가-힣]{2}|\d[가-힣])(?:님)?(?:에서|까지|�
 _ORDINAL = re.compile(r"제?(\d+)(?:회차|회|차시|차|번째)")
 _DATE_OR_TIME = re.compile(r"(?:19|20)\d{2}(?:년도?)?|\d+(?:월|일|시|분|시간)|[월화수목금토일]요일")
 _PLACE = re.compile(r"본관동?|본원|[a-z]*\d*동|\d+(?:층|호실?)|.*(?:회의실|세미나실|강의실)\d*")
-_PERSON = re.compile(r"([가-힣]{2,4})\s*(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)")
+#: The name in "홍길동 교수", "홍길동 초빙교수" or "홍길동 연구실장".
+_PERSON = re.compile(r"(?<![가-힣])([가-힣]{2,4})(?:\s+[가-힣]{0,3}|)(?:교수|박사|선생|원장|소장|본부장|실장|팀장|대표)")
 _ROMAN = re.compile(r"i{1,3}|iv|vi{0,3}|ix|x")
 _KIND = frozenset(
     "회의 미팅 세미나 교육 강의 강연 발표 행사 간담회 워크숍 워크샵 온라인 화상 원격 비대면 "
@@ -56,7 +57,7 @@ def _key_words(title: str) -> tuple[frozenset[str], frozenset[str]]:
         word = _PARTICLE.sub("", raw)
         ordinal = _ORDINAL.fullmatch(word)
         if ordinal:
-            marks.add(str(int(ordinal[1])))
+            marks.add(f"#{int(ordinal[1])}")  # a round never equals a bare number or a date
         elif _DATE_OR_TIME.fullmatch(word) or _PLACE.fullmatch(word) or word in _KIND:
             continue
         elif re.search(r"\d", word) or re.fullmatch(r"[a-z]", word) or _ROMAN.fullmatch(word):
@@ -127,14 +128,12 @@ def match(
         begin, finish = calendar_dedupe._bound(event.get("start")), calendar_dedupe._bound(event.get("end"))
         if not (isinstance(event_id, str) and event_id and isinstance(title, str) and begin and finish):
             continue
-        if event.get("status") == "cancelled" or _declined(event) or not _overlaps((start, end), (begin, finish)):
+        if event.get("status") == "cancelled" or not _overlaps((start, end), (begin, finish)):
             continue
         same_hours = (begin, finish) == (start, end)
         summary = str(draft["summary"])
-        if not (
-            similar_title(summary, title) or (same_hours and _contained_title(summary, title))
-            or (own and calendar_dedupe.duplicates(draft, [event]))
-        ):
+        alike = similar_title(summary, title) or (same_hours and _contained_title(summary, title))
+        if not (alike and not _declined(event)) and not (own and calendar_dedupe.duplicates(draft, [event])):
             continue
         found = Existing(event_id=event_id, summary=title, start=begin.isoformat(), end=finish.isoformat())
         if same_hours:
