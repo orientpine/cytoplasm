@@ -214,7 +214,6 @@ def test_a_reaction_that_still_fails_fails_the_watch_tick(
     posted, discord = _bound(tmp_path, monkeypatch, archived=False)
     discord.refuse_reactions = _refused(403, 50013)
     monkeypatch.delenv("E2E_TEST_MODE", raising=False)
-    monkeypatch.setattr(triage_cli, "_digest_reactions", lambda: None)
     monkeypatch.setattr(triage_cli, "_remind_pending", lambda *_a: None)
     monkeypatch.setattr(triage_confirm, "resolve_reaction", lambda _d: None)
     monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)

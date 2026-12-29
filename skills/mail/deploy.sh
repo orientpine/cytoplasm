@@ -102,7 +102,7 @@ run_agent 'PATH="$HOME/.local/bin:$PATH"; { [ -e "$HOME/.hermes/peer-retired" ] 
 source "$repo_root/automation/deploy_timer.sh"
 converge_timer mail-triage-watch "*/2 * * * *" mail_triage_watch.py discord
 push_file "$repo_root/skills/mail/scripts/mail_digest_reactions_watch.py" '.hermes/scripts/mail_digest_reactions_watch.py'
-converge_timer mail-digest-reactions "every 20s" mail_digest_reactions_watch.py local
+converge_timer mail-digest-reactions "every 20s" mail_digest_reactions_watch.py discord
 # Register (or converge) the digest cron (09:00, 13:00, 19:00 KST; owner 2026-10-30). --deliver discord routes the
 # no-agent script's stdout to the owner DM, so a failure marker line + exit 1
 # actually reaches cha (the 2026-07-31 incident vanished under --deliver local,

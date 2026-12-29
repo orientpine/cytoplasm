@@ -149,7 +149,6 @@ def test_the_mail_watch_tick_hands_every_due_draft_to_one_grouped_dispatch(
 
     drafts = [{"id": f"d-{n}", "status": "pending", "message_id": f"m-{n}"} for n in (1, 2)]
     monkeypatch.setattr(triage_cli.triage_mode, "effective_mode", lambda: "full-go")
-    monkeypatch.setattr(triage_cli, "_digest_reactions", lambda: None)
     monkeypatch.setattr(triage_cli.triage_confirm, "owner_id", lambda: "100000000000000001")
     monkeypatch.setattr(triage_cli.triage_gate, "list_drafts", lambda: drafts)
     monkeypatch.setattr(triage_cli.triage_approval, "expire_retired_approval", lambda _d: False)

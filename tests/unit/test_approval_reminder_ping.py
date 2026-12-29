@@ -217,7 +217,6 @@ def test_the_mail_watch_tick_hands_the_owner_channel_to_every_reminder(
 
     monkeypatch.setenv("OWNER_NOTICE_CHANNEL_ID", OWNER_CHANNEL)
     monkeypatch.setattr(triage_cli.triage_mode, "effective_mode", lambda: "full-go")
-    monkeypatch.setattr(triage_cli, "_digest_reactions", lambda: None)
     monkeypatch.setattr(triage_cli.triage_confirm, "owner_id", lambda: OWNER)
     monkeypatch.setattr(triage_cli.triage_gate, "list_drafts",
                         lambda: [{"id": "d-1", "status": "pending", "message_id": CARD}])

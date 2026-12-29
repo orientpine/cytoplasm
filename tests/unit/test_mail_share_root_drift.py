@@ -70,7 +70,6 @@ def card(mail_env, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(mail.triage_confirm, "_origin_notice", lambda: origin_notice)
     monkeypatch.setattr(mail.triage_confirm, "_dm_transport",
                         lambda channel: mail.triage_confirm._CardReply(channel, ""))
-    monkeypatch.setattr(mail.triage_cli, "_digest_reactions", lambda: None)
     monkeypatch.setattr(mail.triage_cli.triage_mode, "effective_mode", lambda: "full-go")
     monkeypatch.setattr(mail.triage_cli, "_remind_pending", lambda _draft, _config: None)
     sends: list[object] = []

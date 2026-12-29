@@ -63,7 +63,7 @@
 
 ## ANTI-PATTERNS (금지)
 
-- cron 워처: Discord **메시지/첨부 폴링** 금지, **리액션만** 폴링.
+- cron 워처: Discord **메시지/첨부 폴링** 금지, **리액션만** 폴링. 글 목록을 한 번에 받아도 되지만 반응만 쓰고 글 내용은 저장하거나 판단에 쓰지 않는다.
 - subprocess 자격증명 미전파(`env=` 누락) 금지. no-agent cron은 명시 전파 필수.
 - 채널·기능별 병렬 confirm 워처/resolve 신설 금지. 기존 게이트에 `channel_id` 바인딩으로 재사용.
 - 도메인 중첩 스킬: SKILL.md 라우팅만 의존 금지. mutating 경로에 결정론적 **양방향** 코드 가드 필수. calendar↔coordination 양쪽 CLI는 공유 `calendar_routing.classify_meeting_request`를 함께 강제: 정확한 단일 시각=`calendar`, 피어+범위+조율의사=`coordination`, 모호=`clarify`(fail-closed).

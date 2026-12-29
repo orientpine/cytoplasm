@@ -86,7 +86,6 @@ def test_one_card_whose_binding_is_refused_does_not_stop_the_other_cards(
     refused = triage_cli.triage_approval.triage_binding.BindingUnverified(
         "승인 바인딩을 확인할 수 없음 — channel 1 does not match surface agent-chat-thread", 3)
     monkeypatch.setattr(triage_cli.triage_mode, "effective_mode", lambda: "full-go")
-    monkeypatch.setattr(triage_cli, "_digest_reactions", lambda: None)
     monkeypatch.setattr(triage_cli.triage_confirm, "owner_id", lambda: "100000000000000001")
     monkeypatch.setattr(triage_cli.triage_gate, "list_drafts", lambda: drafts)
 

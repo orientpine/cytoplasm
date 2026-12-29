@@ -32,7 +32,7 @@ sys.path.insert(0, str(_REPO / "skills" / "calendar" / "scripts"))
 import calendar_cli  # noqa: E402
 import calendar_confirm  # noqa: E402
 import calendar_gate  # noqa: E402
-import digest_reaction_actions  # noqa: E402
+import digest_reaction_scan  # noqa: E402
 import triage_cli  # noqa: E402
 import triage_confirm  # noqa: E402
 import triage_core  # noqa: E402
@@ -78,6 +78,12 @@ class World:
         self.next_id += 1
         return str(self.next_id)
 
+    @staticmethod
+    def _shown(message: dict) -> dict:
+        return {"id": message["id"], "content": message["content"], "reactions": [
+            {"emoji": {"name": emoji}, "count": len(users), "me": BOT in users}
+            for emoji, users in message["reactions"].items()]}
+
     def _missing(self) -> HTTPError:
         return HTTPError("https://discord.invalid", 404, "missing", Message(), None)
 
@@ -108,7 +114,7 @@ class World:
             return dict(self.channels[thread_id])  # Discord answers with the whole channel
         if parts[2] == "messages" and len(parts) == 3:
             if method == "GET":
-                return [dict(self.messages[m]) for m in self.order if self.messages[m]["channel_id"] == channel]
+                return [self._shown(self.messages[m]) for m in self.order if self.messages[m]["channel_id"] == channel]
             message_id = self._id()
             reference = (payload.get("message_reference") or {}).get("message_id", "")
             self.messages[message_id] = {"id": message_id, "channel_id": channel, "content": payload.get("content", ""),
@@ -126,9 +132,7 @@ class World:
                 self.order.remove(parts[3])
                 del self.messages[parts[3]]
                 return None
-            return {"id": message["id"], "content": message["content"], "reactions": [
-                {"emoji": {"name": emoji}, "count": len(users), "me": BOT in users}
-                for emoji, users in message["reactions"].items()]}
+            return self._shown(message)
         emoji = unquote(parts[5])
         if method == "PUT":
             message["reactions"].setdefault(emoji, []).append(BOT)
@@ -269,7 +273,7 @@ def test_one_digest_day_on_the_owners_screen(world: World, monkeypatch: pytest.M
     # the writing note, the preview and the reply card; the mail card gets one link line.
     world.react(cards[0]["id"], "✍️")
     threads_before = list(world.threads_created)
-    assert digest_reaction_actions.run_tick(now=datetime(2026, 10, 16, 23, 5, tzinfo=UTC)) == 1  # one action ran
+    assert digest_reaction_scan.run(now=datetime(2026, 10, 16, 23, 5, tzinfo=UTC)) == 1  # one action ran
     assert len(world.threads_created) == len(threads_before) + 1
     mail_thread = world.channels[world.threads_created[-1]]
     assert mail_thread["parent_id"] == AGENT_CHAT
