@@ -142,7 +142,8 @@ def _rendered(home: Path, *chosen: str, owner: str = "형") -> dict[str, str]:
     return {e.path.relative_to(home / "Documents").as_posix(): e.content for e in files}
 
 
-_SECRETARY_COMMANDS = ("mail-compose", "calendar-request", "mail-sync", "day-summary", "automation.effect_request")
+_SECRETARY_COMMANDS = ("mail-compose", "calendar-request", "mail-sync", "day-summary", "automation.effect_request",
+                       "/opt/dori-gate/gatectl.py mail")
 
 
 def test_the_default_lead_alone_carries_the_secretary_commands(home: Path) -> None:

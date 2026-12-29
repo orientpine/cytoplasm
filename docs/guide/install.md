@@ -67,6 +67,8 @@ Python 3.11 이상으로 계획을 볼 수 있고, 실제 설치에는 git·Bun�
 
 라이선스: 설치되는 도리 원본 core(sisyphuslabs/dori-superagent)는 제3자 구성 요소를 뺀 나머지가 SUL-1.0([LICENSE](https://github.com/sisyphuslabs/dori-superagent/blob/main/LICENSE), 제3자 구성 요소는 각자 원래 라이선스)이고, 덧층 extras 에도 원본에서 온 SUL-1.0 부분이 들어 있다(목록은 덧층의 [NOTICE](https://github.com/orientpine/dori-extras/blob/main/NOTICE)). 그래서 사이토플라즘·도리 기본 설치는 비상업 목적으로, 무료일 때만 남에게 나눠 줄 수 있다. 사이토플라즘 자체 라이선스(Apache-2.0)는 바뀌지 않는다.
 
+도리에게 메일을 맡기되 소유자가 디스코드 카드를 눌러야만 메일이 발송되게 하려면, 리눅스에서는 설치 뒤에 [메일 문지기](메일-문지기-설치.md)를 추가할 수 있다(선택). 구글 열쇠는 도리 계정이 아니라 따로 만든 계정에 둔다.
+
 설치 단계와 재실행 때 기존 지침을 보존하는 규칙은 [도리 프로필](#도리-프로필)에 있다.
 Hermes·cron·게이트웨이·플러그인·호환 패치는 기본 경로에 들어오지 않는다.
 노드 옵션(`--config`, `--update-trust-key`, `--with-component`)을 그대로 붙여
