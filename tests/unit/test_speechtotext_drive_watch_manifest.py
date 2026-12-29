@@ -91,7 +91,7 @@ def test_ingest_records_existing_audio_through_shared_manifest(tmp_path: Path, c
                    "audio_sha256": hashlib.sha256(PAYLOAD).hexdigest(),
                    "drive_file_id": "synthetic-drive-file", "duration_ms": 0,
                    "transcript_stem": "sample", "created_at": NOW.isoformat()}
-    stt_drive.save_state(stt_drive.state_path(env), {})
+    stt_drive.save_state(stt_drive.state_path(env), {}, {})
     watcher.run_once(client=drive, env=env, runner=lambda argv, child: code, now=NOW)
     assert len(calls) == 2
     assert len(audio_manifest.rows(audio_manifest.manifest_path(env))) == 1

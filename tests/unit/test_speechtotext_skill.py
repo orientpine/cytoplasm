@@ -543,7 +543,7 @@ def test_auto_backend_prefers_the_local_toolchain_when_present(
 
 # --- Drive watcher: read-only polling, idempotent, credentials to the child --
 
-from datetime import UTC  # noqa: E402
+from datetime import UTC, timedelta  # noqa: E402
 
 import speechtotext_drive_watch as watcher  # noqa: E402
 import stt_drive  # noqa: E402
@@ -643,7 +643,225 @@ def test_watch_does_not_mark_a_file_whose_ingest_failed(tmp_path: Path) -> None:
 
     assert summary["failed"] == 1
     assert stt_drive.load_state(Path(env["SPEECHTOTEXT_STATE_FILE"])) == {}
-    assert not Path(env["SPEECHTOTEXT_STATE_FILE"]).exists()
+
+
+def _ticks(drive, env, runner, *, start: datetime = WATCH_NOW, hours: float = 24.0, notify=lambda _t: True) -> datetime:
+    """The timer's 5-minute ticks; returns the time after the last one."""
+    for n in range(int(hours * 12)):
+        watcher.run_once(client=drive, env=env, runner=runner, now=start + timedelta(minutes=5 * n), notify=notify)
+    return start + timedelta(minutes=5 * int(hours * 12))
+
+
+def test_a_recording_that_keeps_failing_is_tried_five_times_told_once_and_then_daily(tmp_path: Path) -> None:
+    env, told = _watch_env(tmp_path), []
+    drive = _FakeDrive([{"id": "f-bad", "name": "깨진 녹음.m4a"}])
+
+    later = _ticks(drive, env, _runner_recording([], code=6), notify=lambda text: told.append(text) or True)
+    assert len(drive.downloaded) == 5  # it was 288 a day
+    assert told == ["깨진 녹음.m4a"]
+
+    later = _ticks(drive, env, _runner_recording([], code=6), start=later, hours=72,
+                   notify=lambda text: told.append(text) or True)
+    assert len(drive.downloaded) == 8 and len(told) == 1
+    _ticks(drive, env, _runner_recording([]), start=later, hours=25)  # it works again: found without anybody's help
+    assert set(stt_drive.load_state(Path(env["SPEECHTOTEXT_STATE_FILE"]))) == {"f-bad"}
+
+
+def test_the_notice_names_the_recording_and_what_starts_it_again(tmp_path: Path, monkeypatch) -> None:
+    from automation import fault_inbox, owner_notice
+
+    kept = []
+    monkeypatch.setattr(owner_notice, "fault_channel", lambda: "1")  # a node whose faults go to the lead's inbox
+    monkeypatch.setattr(fault_inbox, "notice", lambda _home, _source, text, _now: kept.append(text))
+    env = _watch_env(tmp_path, AUTOPHAGY_RUNTIME_ROOT=str(Path(__file__).resolve().parents[2]))
+
+    assert watcher._notify(env)("깨진 녹음.m4a")
+    text, = kept
+    assert all(part in text for part in ("깨진 녹음.m4a", "다시 올리면 바로", "하루에 한 번"))
+
+
+@pytest.mark.parametrize("again", [{"id": "f-1", "modifiedTime": "later"}, {"id": "f-2", "modifiedTime": "first"}])
+def test_a_recording_uploaded_again_is_tried_at_once(tmp_path: Path, again: dict[str, str]) -> None:
+    env = _watch_env(tmp_path)  # replaced under the same id, or deleted and uploaded as a new file
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a", "modifiedTime": "first"}])
+    later = _ticks(drive, env, _runner_recording([], code=6), hours=12)
+    drive.children = [{"name": "가.m4a", **again}]
+    drive.downloaded.clear()
+
+    _ticks(drive, env, _runner_recording([]), start=later, hours=0.1)
+    assert drive.downloaded == [again["id"]]
+
+
+def test_the_wait_counts_from_the_failure_and_not_from_the_start_of_a_long_run(tmp_path: Path, monkeypatch) -> None:
+    env, clock = _watch_env(tmp_path), [0.0]
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}])
+    monkeypatch.setattr(watcher.time, "monotonic", lambda: clock[0])
+
+    def two_hours(_argv: list[str], _env: dict[str, str]) -> int:
+        clock[0] += 7200
+        return 6
+
+    watcher.run_once(client=drive, env=env, runner=two_hours, now=WATCH_NOW)
+    after = WATCH_NOW + timedelta(hours=2)
+    for minutes in (1, 9):
+        watcher.run_once(client=drive, env=env, runner=two_hours, now=after + timedelta(minutes=minutes))
+    assert drive.downloaded == ["f-1"]
+
+
+def test_the_first_failure_is_tried_again_after_ten_minutes(tmp_path: Path) -> None:
+    env = _watch_env(tmp_path)
+    drive = _FakeDrive([{"id": "f-1", "name": "킥오프.m4a"}])
+    codes = iter([6, 0])
+
+    _ticks(drive, env, lambda _argv, _env: next(codes), hours=0.35)
+    assert drive.downloaded == ["f-1", "f-1"]
+    assert json.loads(Path(env["SPEECHTOTEXT_STATE_FILE"]).read_text(encoding="utf-8")).keys() == {"processed"}
+
+
+def test_a_run_the_timer_kills_is_counted_told_and_does_not_hold_up_the_others(tmp_path: Path) -> None:
+    class Killed(BaseException):
+        """What SIGKILL looks like from here: nothing after the run gets its turn."""
+
+    env, told = _watch_env(tmp_path), []
+    drive = _FakeDrive([{"id": "f-long", "name": "긴 녹음.m4a"}, {"id": "f-2", "name": "나.m4a"}])
+
+    def run(argv: list[str], _env: dict[str, str]) -> int:
+        if argv[argv.index("--label") + 1] == "긴 녹음":
+            raise Killed
+        return 0
+
+    for tick in range(24):  # one an hour: each killed run took that long
+        try:
+            watcher.run_once(client=drive, env=env, runner=run, now=WATCH_NOW + timedelta(hours=tick),
+                             notify=lambda name: told.append(name) or True)
+        except Killed:
+            pass
+    assert drive.downloaded[:3] == ["f-long", "f-2", "f-long"]
+    assert drive.downloaded.count("f-long") == 5 and told == ["긴 녹음.m4a"]
+
+
+def test_a_stuck_recording_rests_from_the_moment_its_run_was_cut(tmp_path: Path) -> None:
+    class Killed(BaseException):
+        """What SIGKILL looks like from here."""
+
+    def stuck(_argv: list[str], _env: dict[str, str]) -> int:
+        raise Killed
+
+    env = _watch_env(tmp_path, SPEECHTOTEXT_WINDOW_CACHE=str(tmp_path / "windows"))
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}])
+    with pytest.raises(Killed):
+        watcher.run_once(client=drive, env=env, runner=stuck, now=WATCH_NOW)
+    cut = WATCH_NOW + timedelta(hours=1)  # the timer killed it here; its ticks go on every five minutes
+    for minutes in (1, 6):
+        watcher.run_once(client=drive, env=env, runner=stuck, now=cut + timedelta(minutes=minutes))
+    assert drive.downloaded == ["f-1"]
+    with pytest.raises(Killed):
+        watcher.run_once(client=drive, env=env, runner=stuck, now=cut + timedelta(minutes=11))
+
+
+def test_a_very_long_recording_that_moves_on_with_every_cut_run_is_no_failure(tmp_path: Path) -> None:
+    class Killed(BaseException):
+        """What SIGKILL looks like from here."""
+
+    cache = tmp_path / "windows"
+    env, told = _watch_env(tmp_path, SPEECHTOTEXT_WINDOW_CACHE=str(cache)), []
+    drive = _FakeDrive([{"id": "f-day", "name": "하루 녹음.m4a"}])
+    hours = iter(range(12))
+
+    def run(_argv: list[str], _env: dict[str, str]) -> int:
+        hour = next(hours)
+        if hour == 11:
+            return 0
+        (cache / "key").mkdir(parents=True, exist_ok=True)
+        (cache / "key" / f"window-{hour:05d}.json").write_text("{}", encoding="utf-8")
+        raise Killed
+
+    for tick in range(12):  # each run is cut off after an hour, and the next tick goes on at once
+        try:
+            watcher.run_once(client=drive, env=env, runner=run, now=WATCH_NOW + timedelta(hours=tick),
+                             notify=lambda name: told.append(name) or True)
+        except Killed:
+            pass
+    assert len(drive.downloaded) == 12 and told == []
+    assert json.loads(Path(env["SPEECHTOTEXT_STATE_FILE"]).read_text(encoding="utf-8")).keys() == {"processed"}
+
+
+def test_a_notice_that_is_always_refused_is_not_sent_at_every_tick(tmp_path: Path) -> None:
+    env, sent = _watch_env(tmp_path), []
+    drive = _FakeDrive([{"id": "f-bad", "name": "가.m4a"}])
+    _ticks(drive, env, _runner_recording([], code=6), hours=24, notify=lambda name: bool(sent.append(name)))
+    assert 1 < len(sent) <= 24  # it was one every five minutes
+
+
+def test_a_notice_that_cannot_be_made_does_not_hold_up_a_good_recording(tmp_path: Path, monkeypatch) -> None:
+    from automation import owner_notice
+
+    def broken(*_args, **_kwargs) -> bool:
+        raise TypeError("an older runtime")
+
+    monkeypatch.setattr(owner_notice, "notify_owner", broken)
+    env = _watch_env(tmp_path, AUTOPHAGY_RUNTIME_ROOT=str(Path(__file__).resolve().parents[2]))
+    assert watcher._notify(env)("깨진 녹음.m4a") is False
+
+
+def test_a_transcription_killed_by_a_signal_after_it_moved_on_is_no_failure(tmp_path: Path) -> None:
+    cache = tmp_path / "windows"
+    env = _watch_env(tmp_path, SPEECHTOTEXT_WINDOW_CACHE=str(cache))
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}])
+
+    def killed(_argv: list[str], _env: dict[str, str]) -> int:
+        (cache / "key").mkdir(parents=True, exist_ok=True)
+        (cache / "key" / f"window-{len(drive.downloaded):05d}.json").write_text("{}", encoding="utf-8")
+        return -9
+
+    for minutes in (0, 5, 10):
+        watcher.run_once(client=drive, env=env, runner=killed, now=WATCH_NOW + timedelta(minutes=minutes))
+    assert drive.downloaded == ["f-1"] * 3
+
+
+def test_a_recording_removed_from_the_folder_is_forgotten(tmp_path: Path) -> None:
+    env = _watch_env(tmp_path)
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}])
+    later = _ticks(drive, env, _runner_recording([], code=6), hours=1)
+    drive.children = []
+    _ticks(drive, env, _runner_recording([]), start=later, hours=0.1)
+    assert json.loads(Path(env["SPEECHTOTEXT_STATE_FILE"]).read_text(encoding="utf-8")) == {"processed": {}}
+
+
+def test_a_recording_that_works_brings_back_the_ones_that_waited(tmp_path: Path) -> None:
+    env = _watch_env(tmp_path)
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}])
+    later = _ticks(drive, env, _runner_recording([], code=6), hours=12)  # the engine was down
+    drive.children.append({"id": "f-2", "name": "나.m4a"})
+
+    _ticks(drive, env, _runner_recording([]), start=later, hours=0.25)
+    assert set(stt_drive.load_state(Path(env["SPEECHTOTEXT_STATE_FILE"]))) == {"f-1", "f-2"}
+
+
+def test_a_broken_download_fails_the_tick_but_does_not_hold_up_the_next_recording(tmp_path: Path) -> None:
+    env = _watch_env(tmp_path)
+    drive = _FakeDrive([{"id": "f-1", "name": "가.m4a"}, {"id": "f-2", "name": "나.m4a"}])
+    whole = drive.download_file
+
+    def download(file_id: str, dest: Path) -> str:
+        if file_id == "f-1":
+            raise RuntimeError("drive said no")
+        return whole(file_id, dest)
+
+    drive.download_file = download  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="drive said no"):
+        watcher.run_once(client=drive, env=env, runner=_runner_recording([]), now=WATCH_NOW)
+    with pytest.raises(RuntimeError, match="drive said no"):  # f-2 works first, and that makes f-1 due again
+        watcher.run_once(client=drive, env=env, runner=_runner_recording([]), now=WATCH_NOW + timedelta(minutes=5))
+    assert set(stt_drive.load_state(Path(env["SPEECHTOTEXT_STATE_FILE"]))) == {"f-2"}
+
+
+def test_a_notice_that_did_not_go_out_is_sent_with_the_next_tick(tmp_path: Path) -> None:
+    env, sent = _watch_env(tmp_path), []
+    drive = _FakeDrive([{"id": "f-bad", "name": "가.m4a"}])
+
+    _ticks(drive, env, _runner_recording([], code=6), hours=60, notify=lambda text: sent.append(text) or len(sent) > 1)
+    assert len(sent) == 2
 
 
 def test_watch_skips_a_recording_shared_with_others(tmp_path: Path) -> None:

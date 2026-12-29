@@ -1,7 +1,7 @@
 ---
 name: speechtotext
 description: "음성 녹음을 글로 옮기거나 녹음으로 회의록을 만들라고 할 때 사용. Google Drive 폴더에 올려둔 음성 녹취를 전사본(.md)으로 만들고, 그 전사본을 meeting 스킬로 넘겨 회의록까지 잇는 스킬. 전사는 기본이 로컬(whisper.cpp)이고, 2시간이 넘는 단일 녹취도 누락 검증을 통과해야만 회의록으로 넘어간다."
-version: 1.8.1
+version: 1.8.2
 author: autophagy-agents
 ---
 
@@ -419,8 +419,9 @@ meeting 이 같은 과제 이름으로 `회의록/<과제>/<YYYY>/` 에 놓는�
 
 `SPEECHTOTEXT_DRIVE_FOLDER` 에 지정한 폴더만 본다(운영값 `autophagy/회의녹음` — 산출물과 같은 루트 아래의 유일한 입력 폴더, PARA 노드는 `0_Inbox/회의녹음`). **미설정이면 아무것도 하지 않는다**
 (어떤 폴더인지 추측하지 않는다). 소유자 본인만 접근 가능한 파일만 처리하고(공유된 파일은
-`SPEECHTOTEXT-SKIP reason=not-owner-only`), 회의록 생성이 성공한 뒤에만 처리 완료로 기록해
-실패한 틱은 다음 틱에 다시 시도한다. 폴링 대상은 Drive이므로 실시간 에이전트의 Discord
+`SPEECHTOTEXT-SKIP reason=not-owner-only`), 회의록 생성이 성공한 뒤에만 처리 완료로 기록한다.
+실패한 녹음은 10·20·40·80분 뒤에 다시 시도하고, 다섯 번 이어서 실패하면 한 번 알린 뒤 하루에 한 번만 다시 한다.
+파일을 다시 올리거나(같은 이름으로 바꿔도 된다) 다른 녹음이 성공하면 바로 다시 한다. 폴링 대상은 Drive이므로 실시간 에이전트의 Discord
 메시지와 경쟁하지 않는다.
 
 전사본은 `~/.hermes/speechtotext/transcripts/`(0700)에 정본으로 남고,
