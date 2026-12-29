@@ -26,6 +26,11 @@ from pathlib import Path
 
 import pytest
 
+import live_path_guard
+
+# A test that would change /etc, /opt, /var/lib, an account or a service of this host fails there (test_live_path_guard.py).
+live_path_guard.install()
+
 # One temporary root for the whole run; its private tmp is TMPDIR for every later temp
 # directory (HOME included) and for children. See the node-state block below.
 _UNIT_NODE = Path(tempfile.mkdtemp(prefix="autophagy-unit-node-"))
