@@ -7,6 +7,8 @@ run against a fake server in a real browser for this change.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
 import json
 import stat
 import sys
@@ -16,15 +18,21 @@ from pathlib import Path
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parents[2]
-for _name, _attrs in (("pyotp", {"TOTP": lambda *_a, **_k: None}), ("dotenv", {"load_dotenv": lambda *_a, **_k: None})):
-    if _name not in sys.modules:  # the vendor venv has them, this one does not
-        _module = types.ModuleType(_name)
-        _module.__dict__.update(_attrs)
-        sys.modules[_name] = _module
-for _path in ("skills/mail/vendor", "skills/mail/scripts"):
-    if str(_ROOT / _path) not in sys.path:
-        sys.path.insert(0, str(_ROOT / _path))
+_MAIL = Path(__file__).resolve().parents[2] / "skills" / "mail"
+if str(_MAIL / "scripts") not in sys.path:
+    sys.path.insert(0, str(_MAIL / "scripts"))
+# Only the vendored package: vendor/ on sys.path would let its `tests` shadow the repo's.
+if "mailon" not in sys.modules:
+    _spec = importlib.util.spec_from_file_location(
+        "mailon", _MAIL / "vendor/mailon/__init__.py", submodule_search_locations=[str(_MAIL / "vendor/mailon")])
+    assert _spec is not None and _spec.loader is not None
+    sys.modules["mailon"] = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(sys.modules["mailon"])
+for _name in ("pyotp", "dotenv", "bs4"):  # the vendor venv has them, the CI image does not
+    if _name not in sys.modules and importlib.util.find_spec(_name) is None:
+        _stub = types.ModuleType(_name)
+        _stub.TOTP = _stub.load_dotenv = _stub.BeautifulSoup = object  # type: ignore[attr-defined]
+        sys.modules[_name] = _stub
 
 import mail_wrapper_read  # noqa: E402
 import mailon_failure  # noqa: E402
@@ -203,15 +211,49 @@ def test_logins_nobody_can_read_stop_after_the_third(cfg: _Cfg, seen: dict) -> N
     assert (stopped.value.kind, page.opens) == ("undecided", 0)
 
 
+@pytest.mark.parametrize("url_answers", [False, True])
+@pytest.mark.parametrize("busy", ["stderr=\u2717 CDP command timed out: Runtime.evaluate",
+                                  "stderr=\u2717 Failed to read: Resource temporarily unavailable"])
+def test_a_page_too_busy_after_the_submit_never_stops_the_logins(cfg: _Cfg, busy: str, url_answers: bool) -> None:
+    class _Busy(_Webmail):
+        def _slow(self, *_a) -> str:
+            _CLOCK["now"] += 30
+            raise BrowserError(f"agent-browser failed (1): cmd=get {busy}")
+
+        def current_url(self) -> str:
+            return self._slow() if self.submits and not url_answers else super().current_url()
+
+        def eval_json(self, js: str):
+            return self._slow()
+
+        def wait_ms(self, ms: int) -> None:
+            return self._slow() if self.submits else None
+
+    for _ in range(login_guard.UNDECIDED_LIMIT + 2):
+        page = _Busy(NOTHING)
+        with pytest.raises(LoginUnanswered):
+            login_mod.login(page, cfg)
+        assert page.submits == 1
+    login_mod.login(_Webmail(OK), cfg)
+
+
+def test_a_page_busy_for_a_moment_still_logs_in(cfg: _Cfg) -> None:
+    class _Blinks(_Webmail):
+        blinks = 1
+
+        def current_url(self) -> str:
+            if self.submits and self.blinks:
+                self.blinks -= 1
+                raise BrowserError("agent-browser timed out after 90s: get url")
+            return super().current_url()
+
+    login_mod.login(_Blinks(OK), cfg)
+
+
 def test_a_login_that_works_starts_the_count_over(cfg: _Cfg) -> None:
     for answers in ((NOTHING,), (NOTHING,), (OK,), (NOTHING,), (NOTHING,), (OK,)):
-        with pytest.raises(LoginError) if answers == (NOTHING,) else _passes():
+        with pytest.raises(LoginError) if answers == (NOTHING,) else contextlib.nullcontext():
             login_mod.login(_Webmail(*answers), cfg)
-
-
-def _passes():
-    import contextlib
-    return contextlib.nullcontext()
 
 
 def test_the_state_file_is_private_and_holds_no_secret(cfg: _Cfg) -> None:

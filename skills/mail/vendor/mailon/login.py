@@ -16,6 +16,7 @@ We let the browser's own JS run; we just fill fields and click.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 
@@ -266,7 +267,7 @@ def _open_login_page(browser: AgentBrowser, cfg: Config) -> None:
 # that might be blocking the click. The page's integratedLogin.js (read 2026-12-29) first asks
 # /rsa.json for a key, then posts to /integrated/login and gets JSON: `result` false is a refusal,
 # where `tf` names the field it blames (0 password, 1 e-mailed code, 2 OTP) and `msg` is the text it
-# flashes. The prefilter's handlers run before the page's own, and keep only these flags, never the
+# flashes (a wrong password only warns that a lock is coming). The prefilter's handlers run before the page's own, and keep only these flags, never the
 # message or what was sent.
 _SUBMIT_JS = """(() => {
   if (typeof login !== 'function') return 'no-login-fn';
@@ -295,11 +296,18 @@ _REFUSED_FIELD = {"0": "password", "1": "email_code", "2": "otp"}
 _CHANGE_PASSWORD_PATH = "/changePassword"
 
 
-def _read_answer(browser: AgentBrowser) -> dict:
-    """What the page has heard from its server so far; {} when it cannot say (it may be leaving)."""
+def _page_busy(error: BrowserError) -> bool:
+    return _timed_out(error) or "Resource temporarily unavailable" in str(error)
+
+
+def _read_answer(browser: AgentBrowser) -> dict | None:
+    """What the page has heard from its server so far: {} when it says nothing (it may be leaving),
+    None while it is too busy to answer."""
     try:
         seen = browser.eval_json(_ANSWER_JS)
     except BrowserError as error:
+        if _page_busy(error):
+            return None
         log.debug("login answer not readable yet: %s", error)
         return {}
     return seen if isinstance(seen, dict) else {}
@@ -332,6 +340,17 @@ def _server_failure(seen: dict) -> str | None:
     return "no answer to the login key request" if seen.get("key") == "asked" else None
 
 
+def _where(browser: AgentBrowser) -> str | None:
+    """The page's URL, or None while it is too busy to say: a slow page, never a refusal."""
+    try:
+        return browser.current_url()
+    except BrowserError as error:
+        if not _page_busy(error):
+            raise
+        log.warning("the page is too busy to say where it is")
+        return None
+
+
 def _submit(browser: AgentBrowser) -> str | None:
     """Submit the filled form once. None = logged in, a string = the kind of refusal.
 
@@ -339,8 +358,13 @@ def _submit(browser: AgentBrowser) -> str | None:
     when the page left no answer this code can read.
     """
     log.info("submitting login form")
-    # agent-browser prints eval results JSON-quoted ('"ok"'), so unwrap before comparing.
-    submitted = browser.eval_js(_SUBMIT_JS).strip().strip('"')
+    try:
+        # agent-browser prints eval results JSON-quoted ('"ok"'), so unwrap before comparing.
+        submitted = browser.eval_js(_SUBMIT_JS).strip().strip('"')
+    except BrowserError as error:
+        if not _page_busy(error):
+            raise
+        submitted = "no answer in time"
     if submitted == "no-login-fn":
         raise LoginUnanswered(
             "login form was never submitted: the page exposes no login() function "
@@ -363,23 +387,25 @@ def _submit(browser: AgentBrowser) -> str | None:
     # BrowserError from the next page interaction.  Poll the *path* instead and
     # validate on every way out of the wait.
     deadline = time.monotonic() + env_seconds("MAILON_LOGIN_LEAVE_S", _LOGIN_LEAVE_SECONDS)
-    url = browser.current_url()
     seen: dict = {}
-    while _on_login_page(url) and time.monotonic() < deadline:
-        seen = _read_answer(browser) or seen
+    while True:
+        url = _where(browser)
+        if url is not None and not _on_login_page(url):
+            if _CHANGE_PASSWORD_PATH in url:
+                return "password_expired"
+            log.info("login succeeded; url=%s", url)
+            return None
+        answer = _read_answer(browser)
+        seen = answer or seen
         if _refusal(seen):
             return _refusal(seen)
-        if (seen.get("answer") or {}).get("failed") or seen.get("key") == "failed":
-            break  # the request is over; nothing will leave the page any more
-        browser.wait_ms(500)
-        url = browser.current_url()
+        over = (seen.get("answer") or {}).get("failed") or seen.get("key") == "failed"
+        if over or time.monotonic() >= deadline:
+            break
+        with contextlib.suppress(BrowserError):
+            browser.wait_ms(500)
 
-    if not _on_login_page(url):
-        if _CHANGE_PASSWORD_PATH in url:
-            return "password_expired"
-        log.info("login succeeded; url=%s", url)
-        return None
-    failure = _server_failure(seen)
+    failure = _server_failure(seen) or ("the page stopped answering" if url is None or answer is None else None)
     if failure:
         raise LoginUnanswered(f"login got no verdict from the webmail server: {failure}")
     try:
