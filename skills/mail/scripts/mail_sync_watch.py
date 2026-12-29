@@ -293,8 +293,8 @@ def now(words: list[str] | None = None) -> int:
         _collection_works()
         print(f"MAIL-SYNC-NOW ok new={done.new if done.new is not None else '?'}")
         return 0
-    if done.stop:
-        _stopped(done.stop)  # the ticks may be waiting out a slow webmail for two hours
+    if done.stop:  # no waiting out a slow webmail any more: the next tick tells the owner
+        _state_path("retry.json").unlink(missing_ok=True)
     print(f"MAIL-SYNC-NOW failed {done.detail}"[:300])
     return 1
 

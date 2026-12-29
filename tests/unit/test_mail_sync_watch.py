@@ -347,9 +347,12 @@ def test_a_refused_login_is_told_to_the_owner_once(monkeypatch, capsys, notices)
     assert [watch.main(), watch.main()] == [0, 1] and len(notices) == 2
 
 
-def test_an_on_request_collection_tells_the_owner_too_and_only_once(monkeypatch, notices) -> None:
-    _script(monkeypatch, [_stop(), _stop()])
-    assert [watch.now([]), watch.main()] == [1, 0] and len(notices) == 1
+def test_a_stop_met_on_request_ends_the_wait_so_the_next_tick_tells_the_owner(monkeypatch, notices) -> None:
+    # Given: ticks waiting out a slow webmail when the on-request collection is refused.
+    _script(monkeypatch, [_DNS, _stop(), _stop(), _stop()])
+    assert [watch.main(), watch.main(), watch.now([])] == [1, 0, 1]
+    # Then: the next tick opens the fault and tells the owner once.
+    assert [watch.main(), watch.main()] == [1, 0] and len(notices) == 1
 
 
 def test_an_undelivered_notice_is_sent_on_the_next_tick(monkeypatch, notices) -> None:

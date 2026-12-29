@@ -102,17 +102,21 @@ class LoginGuard:
             yield
 
     def check(self) -> None:
-        """Raise LoginStopped when this account must not be tried."""
-        state = self._load()
-        if state.get("undecided", 0) >= UNDECIDED_LIMIT and not state.get("stop"):
-            raise self.stop("undecided")
-        stop = state.get("stop")
+        """Raise LoginStopped when this account is stopped. Reads only, so it needs no lock."""
+        stop = self._load().get("stop")
         if stop:
             raise LoginStopped(str(stop["kind"]), str(stop["since"]))
 
     def submitting(self) -> None:
-        """Count the submit before it goes out, so a run killed in the middle still counts."""
+        """Count the submit before it goes out, so a run killed in the middle still counts.
+
+        Under ``exclusive`` like every write here: only then is the count free of a submit that is
+        still waiting for its answer, and may three of them become a stop.
+        """
+        self.check()
         state = self._load()
+        if state.get("undecided", 0) >= UNDECIDED_LIMIT:
+            raise self.stop("undecided")
         self._save({**state, "undecided": state.get("undecided", 0) + 1})
 
     def not_judged(self) -> None:

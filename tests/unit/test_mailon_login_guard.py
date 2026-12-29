@@ -208,7 +208,7 @@ def test_logins_nobody_can_read_stop_after_the_third(cfg: _Cfg, seen: dict) -> N
     page = _Webmail(OK)
     with pytest.raises(LoginStopped) as stopped:
         login_mod.login(page, cfg)
-    assert (stopped.value.kind, page.opens) == ("undecided", 0)
+    assert (stopped.value.kind, page.submits) == ("undecided", 0)
 
 
 @pytest.mark.parametrize("url_answers", [False, True])
@@ -261,6 +261,22 @@ def test_a_page_busy_for_a_moment_still_logs_in(cfg: _Cfg) -> None:
             return super().current_url()
 
     login_mod.login(_Blinks(OK), cfg)
+
+
+def test_a_submit_still_waiting_for_its_answer_is_no_reason_to_stop(cfg: _Cfg) -> None:
+    # Given: one short of the limit, and a send whose submit the server has not answered yet.
+    for _ in range(login_guard.UNDECIDED_LIMIT - 1):
+        with pytest.raises(LoginError):
+            login_mod.login(_Webmail(NOTHING), cfg)
+    waiting = login_guard.LoginGuard(cfg)
+    with waiting.exclusive():
+        waiting.submitting()
+        # When: a collection looks at the same record meanwhile, and the server then fails.
+        login_guard.LoginGuard(cfg).check()
+        assert session_store.restore(_Session(), cfg) is None
+        waiting.not_judged()
+    # Then: nothing was stopped.
+    login_mod.login(_Webmail(OK), cfg)
 
 
 def test_a_login_that_works_starts_the_count_over(cfg: _Cfg) -> None:
