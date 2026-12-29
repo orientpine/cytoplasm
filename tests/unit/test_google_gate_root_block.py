@@ -10,25 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from google_gate_helpers import REPO
+from google_gate_helpers import REPO, git
 from test_google_gate import render_args
 from automation.google_gate.root_assets import node_units
-
-
-def git(path: Path, *args: str) -> str:
-    # Fixture commits must not leave work behind: every `git commit` starts `git maintenance
-    # run --auto`, and git >= 2.47 detaches it, so `objects/maintenance.lock` can appear after
-    # the `before` snapshot (2026-10-19, CI runner git 2.55 under the parallel suite). Only the
-    # fixture's own git calls are configured; the block under test runs its git unchanged.
-    result = subprocess.run(
-        ["git", "-C", str(path), *args], capture_output=True, text=True, check=False,
-        env={**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.org",
-             "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.org",
-             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto",
-             "GIT_CONFIG_VALUE_0": "false"},
-    )
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
 
 
 def inputs(tmp: Path) -> tuple[Path, list[str]]:
@@ -46,16 +30,12 @@ def inputs(tmp: Path) -> tuple[Path, list[str]]:
                     ignore=shutil.ignore_patterns("__pycache__"))
     assets = checkout / "skills/dori-mode/setups/egress-gate"
     (assets / "systemd").mkdir(parents=True)
-    for name in ("gate.py", "gatectl.py", "summary.py"):
+    for name in ("gate.py", "gatectl.py"):
         (assets / name).write_text("# synthetic fork asset\n")
     (assets / "gate.py").write_text("# synthetic fork asset: google_forward token_clients /_gate/access-token\n")
-    for name, script in (("dori-gate", "gate"), ("dori-gate-summary", "summary")):
-        (assets / "systemd" / f"{name}.service").write_text(
-            f"[Service]\nUser=dori-gate\nGroup=dori-gate\nStateDirectory=dori-gate\n"
-            f"ExecStart=/usr/bin/python3 -I /opt/dori-gate/{script}.py --config /etc/dori-gate/config.json\n"
-        )
-    (assets / "systemd/dori-gate-summary.timer").write_text(
-        "[Timer]\nOnCalendar=*-*-* 21:30:00 Asia/Seoul\n"
+    (assets / "systemd/dori-gate.service").write_text(
+        "[Service]\nUser=dori-gate\nGroup=dori-gate\nStateDirectory=dori-gate\n"
+        "ExecStart=/usr/bin/python3 -I /opt/dori-gate/gate.py --config /etc/dori-gate/config.json\n"
     )
     git(checkout, "init", "-q")
     git(checkout, "add", ".")
@@ -164,10 +144,9 @@ def test_google_gate_root_when_vault_enabled_grants_service_write_path(tmp_path:
     # When
     node_units(staging, "dori-gate", writable)
     # Then
-    for name in ("dori-gate", "dori-gate-summary"):
-        unit = configparser.ConfigParser(interpolation=None)
-        unit.read(staging / f"{name}.service")
-        assert shlex.split(unit["Service"]["ReadWritePaths"]) == [str(p) for p in writable]
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.read(staging / "dori-gate.service")
+    assert shlex.split(unit["Service"]["ReadWritePaths"]) == [str(p) for p in writable]
 
 
 @pytest.mark.parametrize("invalid", ["head", "ip", "secret", "vault-key", "state", "vault-parent", "old-gate"])
