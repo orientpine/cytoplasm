@@ -156,8 +156,11 @@ def check(installed: dict[str, object], state: Path, config: Path) -> bool:
     if listen.get("connect") is not None:
         results.append(firewall(dori))
     _, status = ask(gate_uid, None, "GET", "/_admin/status")
-    grants = status.get("grants", {}) if isinstance(status, dict) else {}
-    consent = bool(grants.get(MAIL_GRANT, {}).get("token_present"))
+    grants = status.get("grants") if isinstance(status, dict) else None
+    grant = grants.get(MAIL_GRANT) if isinstance(grants, dict) else None
+    consent = grant.get("token_present") if isinstance(grant, dict) else None
+    if not isinstance(consent, bool):
+        raise GateError("gate-answer-invalid")
     results.append(Result(consent, "메일 발송 동의를 받았다" if consent else "메일 발송 동의가 아직 없다. 설치 안내의 동의 단계를 먼저 한다"))
     for result in results:
         print(result.render(), flush=True)

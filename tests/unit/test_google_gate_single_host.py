@@ -653,3 +653,51 @@ def test_an_answer_of_another_shape_is_a_refusal_not_a_crash(monkeypatch: pytest
     monkeypatch.setattr(check, "ask", lambda *_args: next(answers))
     with pytest.raises(GateError, match="gate-answer-invalid"):
         check.waiting_mail(0, ME, "owner@example.org", 0, lambda _seconds: None)
+
+
+@pytest.mark.parametrize(("options", "code"), [
+    (["--apply", "--firewall", "on"], "option-only-for-one-host-install"),
+    (["--dry-run", "--accept-risk"], "option-only-for-one-host-install"),
+    (["--rollback", "--dori-user", "dori", "--firewall", "off"], "option-only-for-one-host-install"),
+    (["--check", "--firewall", "on"], "option-only-for-one-host-install"),
+    (["--apply", "--dori-user", "dori", "--delete-keys"], "option-needs-rollback"),
+])
+def test_an_option_that_would_be_dropped_is_refused(
+    options: list[str], code: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    for step in ("install", "check", "rollback"):
+        monkeypatch.setattr(single_host, step, lambda *_args: pytest.fail("ran without the option"))
+    monkeypatch.setattr(sys, "argv", ["root_block", *options])
+    assert root_block.main() == 2
+    assert code in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", ["text", [], {}, {"grants": None}, {"grants": []}, {"grants": {"mail-send": None}},
+                                    {"grants": {"mail-send": {}}}, {"grants": {"mail-send": {"token_present": "false"}}}])
+def test_a_status_answer_of_another_shape_is_a_refusal_not_a_crash(
+    host: Path, monkeypatch: pytest.MonkeyPatch, status: object,
+) -> None:
+    installed = {"clients": [ME.pw_uid], "owner_emails": ["owner@example.org"], "approval": {"poll_seconds": 1},
+                 "listen": {"google": 3129}}
+    monkeypatch.setattr(accounts, "getpwnam", lambda _name: ME)
+    monkeypatch.setattr(check, "gate_listens", lambda *_args: True)
+    monkeypatch.setattr(check, "closed_ways", lambda *_args: [])
+    monkeypatch.setattr(check, "ask", lambda *_args: (200, status))
+    with pytest.raises(GateError, match="gate-answer-invalid"):
+        check.check(installed, host / "var/dori-gate", host / "etc/config.json")
+
+
+@pytest.mark.parametrize(("options", "step"), [
+    (["--apply", "--dori-user", "dori", "--firewall", "on"], "install"),
+    (["--dry-run", "--dori-user", "dori", "--accept-risk"], "install"),
+    (["--rollback", "--delete-keys"], "rollback"),
+    (["--rollback"], "rollback"),
+    (["--check"], "check"),
+])
+def test_an_option_in_its_place_gets_through(options: list[str], step: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+    for name in ("install", "check", "rollback"):
+        monkeypatch.setattr(single_host, name, lambda *_args, name=name: ran.append(name))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sys, "argv", ["root_block", *options])
+    assert root_block.main() == 0 and ran == [step]

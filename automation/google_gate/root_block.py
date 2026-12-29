@@ -68,6 +68,12 @@ def main() -> int:
     parser.add_argument("--relay-user", type=username, default="dori-gate-relay")
     try:
         args = parser.parse_args()
+        # Said, not dropped: an owner who asked for the firewall must not read an OK that left it out.
+        installs_one_host = args.dori_user and not (args.rollback or args.check)
+        if (args.firewall or args.accept_risk) and not installs_one_host:
+            raise GateError("option-only-for-one-host-install")
+        if args.delete_keys and not args.rollback:
+            raise GateError("option-needs-rollback")
         if (args.apply or args.rollback) and os.geteuid() != 0:
             raise GateError("root-required")
         if args.rollback:
