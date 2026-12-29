@@ -25,7 +25,8 @@ to the wrapper it runs (``MAIL_SYNC_LOCK_FD``) instead of waiting on itself.
 page locks an account after a few failures), and this watcher tells the owner once, in his words.
 Ticks after that say ``CRON-TIMER-SKIP``, so the open fault stays open, until the login settings
 change or a person runs ``mail_wrapper.py login-release``. A webmail that is down or slow is asked
-again after 10, 20, 40, 80, then every 120 minutes, and every 10 again once a collection works.
+again after 10, 20, 40, 80, then every 120 minutes, and every 10 again once a collection works. So is
+a collection that broke after its login: each new try costs another login.
 """
 from __future__ import annotations
 
@@ -292,6 +293,8 @@ def now(words: list[str] | None = None) -> int:
         _collection_works()
         print(f"MAIL-SYNC-NOW ok new={done.new if done.new is not None else '?'}")
         return 0
+    if done.stop:
+        _stopped(done.stop)  # the ticks may be waiting out a slow webmail for two hours
     print(f"MAIL-SYNC-NOW failed {done.detail}"[:300])
     return 1
 

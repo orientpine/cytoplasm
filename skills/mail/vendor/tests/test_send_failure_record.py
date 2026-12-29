@@ -52,3 +52,14 @@ def test_a_login_failure_names_the_login_step() -> None:
 
     assert (payload["error_code"], payload["cause"], payload["step"]) == (
         "auth_error", "login_failed", "login")
+
+
+def test_a_refused_and_an_unanswered_login_read_differently() -> None:
+    from mailon.login_guard import LoginStopped, LoginUnanswered
+
+    stopped = mailon_main._send_error_payload(LoginStopped("password", "2026-12-29T00:00:00+00:00"))
+    unanswered = mailon_main._send_error_payload(LoginUnanswered("no verdict"))
+
+    keys = ("error_code", "retryable", "cause", "step")
+    assert [stopped[key] for key in keys] == ["auth_error", False, "login_stopped", "login"]
+    assert [unanswered[key] for key in keys] == ["external_service_error", True, "login_unanswered", "login"]

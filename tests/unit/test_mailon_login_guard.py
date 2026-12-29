@@ -237,6 +237,19 @@ def test_a_page_too_busy_after_the_submit_never_stops_the_logins(cfg: _Cfg, busy
     login_mod.login(_Webmail(OK), cfg)
 
 
+def test_a_page_script_that_throws_at_submit_never_stops_the_logins(cfg: _Cfg) -> None:
+    class _Throws(_Webmail):
+        def eval_js(self, js: str) -> str:
+            if js == login_mod._SUBMIT_JS:
+                raise BrowserError("cmd=eval --stdin stderr=\u2717 Evaluation error: ReferenceError: $ is not defined")
+            return super().eval_js(js)
+
+    for _ in range(login_guard.UNDECIDED_LIMIT + 2):
+        with pytest.raises(LoginUnanswered):
+            login_mod.login(_Throws(), cfg)
+    login_mod.login(_Webmail(OK), cfg)
+
+
 def test_a_page_busy_for_a_moment_still_logs_in(cfg: _Cfg) -> None:
     class _Blinks(_Webmail):
         blinks = 1

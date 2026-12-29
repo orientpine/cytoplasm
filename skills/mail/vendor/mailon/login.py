@@ -362,6 +362,9 @@ def _submit(browser: AgentBrowser) -> str | None:
         # agent-browser prints eval results JSON-quoted ('"ok"'), so unwrap before comparing.
         submitted = browser.eval_js(_SUBMIT_JS).strip().strip('"')
     except BrowserError as error:
+        if "Evaluation error" in str(error):
+            # The page's login() threw before its first request, so nothing was sent.
+            raise LoginUnanswered(f"login got no verdict from the webmail server: {error}") from error
         if not _page_busy(error):
             raise
         submitted = "no answer in time"
