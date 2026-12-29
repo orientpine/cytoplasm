@@ -1,10 +1,14 @@
-"""Restricted workstation entry point. Prompt/answer text is never persisted."""
+"""Restricted workstation entry point. Prompt/answer text is never persisted.
+
+``omo-relay`` runs this file by its path, without the repository on ``sys.path``: standard library only.
+"""
 from __future__ import annotations
 
 import fcntl
 import io
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -16,11 +20,14 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO, TextIO
+from typing import BinaryIO, Final, Literal, TextIO
 
 LIMIT = 256 * 1024
 TIMEOUT = 300
 CANCELLED = 130
+#: What the caller learns when the model company itself said no; 75 stays "both slots are busy".
+LIMITED, REFUSED = 76, 77
+RC_OF = {"limit": LIMITED, "refused": REFUSED}
 _POLL_SECONDS = 0.5
 _GRACE_SECONDS = 2.0
 ARGV = ("omo", "-p", "--mode", "json", "--no-tools", "--no-extensions", "--no-skills",
@@ -32,6 +39,40 @@ ARGV = ("omo", "-p", "--mode", "json", "--no-tools", "--no-extensions", "--no-sk
 # the compiled omo does not load the plugin, so it refuses that option and every call ended rc=1
 # (5.1.183, 2026-12-23).
 PLUGIN_OFF = {"OMO_SENPI_DISABLED": "1"}
+
+
+Kind = Literal["limit", "refused"]
+_LIMIT: Final = re.compile(r"\b429\b|too many requests|rate.?limit|usage.?limit|insufficient_quota|quota.?exceeded", re.IGNORECASE)
+_REFUSED: Final = re.compile(
+    r"\b401\b|unauthori[sz]ed|invalid_grant|token (?:has )?expired|account[^\n]{0,40}(?:suspended|deactivated|disabled)", re.IGNORECASE)
+
+
+def kind_of(text: str) -> Kind | None:
+    """What a failed call's own words say; a limit wins, since some companies send it with other codes."""
+    return "limit" if _LIMIT.search(text) else "refused" if _REFUSED.search(text) else None
+
+
+def complaints(stdout: str) -> str:
+    """The provider's last error message in omo's event stream, which is what ended the call. Nothing else is read: the
+    rest repeats the prompt, and a mail may say "401"."""
+    found: list[str] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            said = value.get("errorMessage")
+            found.extend([said] if isinstance(said, str) and said.strip() else [])
+            for inner in value.values():
+                walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+
+    for line in stdout.splitlines():
+        try:
+            walk(json.loads(line))
+        except ValueError:
+            continue
+    return found[-1] if found else ""
 
 
 def answer(stdout: str) -> dict[str, str]:
@@ -172,9 +213,7 @@ def run(source: BinaryIO, output: TextIO, home: Path) -> int:
                                   output=output)
             rc = result.returncode
             if rc:
-                if any(token in result.stderr.lower() + result.stdout.lower()
-                       for token in ("429", "too many requests", "rate limit")):
-                    rc = 75
+                rc = RC_OF.get(kind_of(complaints(result.stdout) or (result.stderr.strip().splitlines() or [""])[-1]), rc)
                 return rc
             reply = answer(result.stdout)
             model = reply["model"]
@@ -190,9 +229,7 @@ def run(source: BinaryIO, output: TextIO, home: Path) -> int:
         return rc
     except ValueError:
         # Some providers report overload as a JSON assistant error with rc=0.
-        rc = 75 if result is not None and any(
-            token in result.stdout.lower() for token in ("429", "too many requests", "rate limit")
-        ) else 2
+        rc = 2 if result is None else RC_OF.get(kind_of(complaints(result.stdout)), 2)
         return rc
     except OSError:
         rc = 2

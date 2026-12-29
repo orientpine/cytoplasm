@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from automation import codex_llm
+from automation import codex_llm, model_rest
 from automation.codex_llm import CodexClient, CodexError, CodexUnavailableError
 
 # An absent home, not the literal /home/agent: on the primary node that account exists and
@@ -21,6 +21,11 @@ HOME = str(Path(os.environ["AUTOPHAGY_UNIT_NODE_ROOT"]) / "home" / "agent")
 BIN = f"{HOME}/.local/bin/hermes"
 ENV: Mapping[str, str] = {"HOME": HOME, "AUTOPHAGY_HERMES_BIN": BIN}
 NO_CREDENTIALS = "hermes -z: agent failed: No Codex credentials stored. Run `hermes auth` to authenticate."  # noqa: E501
+
+
+@pytest.fixture(autouse=True)
+def _no_rest_from_another_test() -> None:
+    model_rest.clear(Path(HOME))
 
 
 class FakeRun:

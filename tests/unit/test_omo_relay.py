@@ -52,7 +52,7 @@ def test_enabled_client_uses_stdin_and_actual_served_route(tmp_path, monkeypatch
 @pytest.mark.parametrize("outcome", [
     subprocess.CompletedProcess([], 255, "", "connect failed"),
     subprocess.CompletedProcess([], 75, "", "busy"),
-    subprocess.CompletedProcess([], 1, "", "HTTP 429 Too Many Requests"),
+    subprocess.CompletedProcess([], 76, "", ""),
     subprocess.TimeoutExpired([], 1),
     OSError("connect failed"),
 ])
@@ -107,9 +107,10 @@ def test_success_after_busy_uses_only_one_retry(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("outcome,expected", [
     (subprocess.TimeoutExpired([], 300), 124),
-    (subprocess.CompletedProcess([], 1, "", "HTTP 429"), 75),
+    (subprocess.CompletedProcess([], 1, "", "HTTP 429"), 76),
+    (subprocess.CompletedProcess([], 1, "", "401 Unauthorized"), 77),
     (subprocess.CompletedProcess([], 0, json.dumps({"type": "message_end", "message": {
-        "role": "assistant", "stopReason": "error", "errorMessage": "429"}}), ""), 75),
+        "role": "assistant", "stopReason": "error", "errorMessage": "429"}}), ""), 76),
 ])
 def test_runner_timeout_and_overload_return_bounded_error_codes(tmp_path, monkeypatch, outcome, expected):
     from automation.omo_relay import runner

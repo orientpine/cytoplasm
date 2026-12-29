@@ -169,6 +169,11 @@ class CodexClient:
         return Served(text=text, provider=provider, model=model)
 
     def _run(self, argv: list[str], timeout: float | None) -> str:
+        from automation import model_rest
+
+        home = Path(self.home)
+        if rest := model_rest.resting(home):
+            raise CodexUnavailableError(rest)
         limit = self.timeout if timeout is None else timeout
         try:
             completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
@@ -189,10 +194,14 @@ class CodexClient:
             ) from None
         if completed.returncode != 0:
             tail = _redacted_tail(completed.stderr)
+            # The last line is what ended the call; before it may stand a refusal that a fallback model got over.
+            if said := model_rest.kind_of((completed.stderr.strip().splitlines() or [""])[-1]):
+                model_rest.note(home, said)
             raise CodexUnavailableError(f"Codex call failed (rc={completed.returncode}): {tail}")
         answer = (completed.stdout or "").strip()
         if not answer:
             raise CodexError("Codex returned an empty completion")
+        model_rest.clear(home)
         return answer
 
 

@@ -130,7 +130,7 @@ def test_authorize_relay_delegates_to_existing_release_gate(monkeypatch):
 
 def test_three_failed_workers_notice_once_then_recovery(tmp_path, monkeypatch):
     sent = []
-    monkeypatch.setattr(availability, "notify", lambda recovered: sent.append(recovered) or True)
+    monkeypatch.setattr(availability, "notify", lambda recovered, _why="": sent.append(recovered) or True)
     real_pid = os.getpid
     for worker in range(3):
         monkeypatch.setattr(availability.os, "getpid", lambda: real_pid() + worker)
@@ -146,7 +146,7 @@ def test_interleaved_retries_from_two_workers_do_not_make_three_ticks(tmp_path, 
     sent = []
     worker = [101]
     monkeypatch.setattr(availability.os, "getpid", lambda: worker[0])
-    monkeypatch.setattr(availability, "notify", lambda recovered: sent.append(recovered) or True)
+    monkeypatch.setattr(availability, "notify", lambda recovered, _why="": sent.append(recovered) or True)
     for pid in (101, 102, 101, 102):
         worker[0] = pid
         availability.record_result(tmp_path, False)
@@ -157,7 +157,7 @@ def test_thirty_minutes_outage_and_failed_notice_retries(tmp_path, monkeypatch):
     sent = []
     clock = [0]
     monkeypatch.setattr(availability.time, "time", lambda: clock[0])
-    monkeypatch.setattr(availability, "notify", lambda recovered: sent.append(recovered) or len(sent) > 1)
+    monkeypatch.setattr(availability, "notify", lambda recovered, _why="": sent.append(recovered) or len(sent) > 1)
     availability.record_result(tmp_path, False)
     clock[0] = 1800
     availability.record_result(tmp_path, False)
