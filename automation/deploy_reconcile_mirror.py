@@ -32,12 +32,16 @@ def probe_mirror_verdict(
     update_channel: str | None,
     run: Run,
     timeout: float,
+    origin_main: str = "",
 ) -> str:
-    """공유 shell probe 결과만 써서 다른 경로와 미러 판단이 갈라지지 않게 한다."""
+    """공유 shell probe 결과만 써서 다른 경로와 미러 판단이 갈라지지 않게 한다.
+
+    ``origin_main`` 은 이번 틱이 이미 읽은 원격 main 이다. 있으면 probe 가 원격을 다시 묻지 않는다."""
     source, target = shlex.quote(str(probe)), shlex.quote(str(mirror))
+    known = ("env", f"CHECKOUT_MIRROR_ORIGIN_SHA={origin_main}") if origin_main else ()
     completed = run(
         with_update_channel(
-            ("bash", "-c", f"source {source} && checkout_mirror_verdict {target}"),
+            (*known, "bash", "-c", f"source {source} && checkout_mirror_verdict {target}"),
             update_channel,
         ),
         timeout,
