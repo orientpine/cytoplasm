@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import tzinfo
 from pathlib import Path
 from types import TracebackType
@@ -39,7 +39,7 @@ from .audio_archive import archive_audio, may_discard
 from .fetch import CloudTranscript, fetch_summary, fetch_transcript
 from .lifelog_extract_live import build_extractor
 from .lifelog_fields import note_timezone
-from .lifelog_model import ExtractionOutcome, LifelogRecording
+from .lifelog_model import ExtractionOutcome, LifelogRecording, LifelogExtractError
 from .mcp_client import PlaudMcpClient, PlaudMcpError, text_content
 from .mcp_transport import JsonValue
 from .model import PlaudSyncRecord, PlaudSyncState
@@ -173,6 +173,8 @@ class LiveEffects:
     opener: Opener = open_url
     # time.monotonic() by which the cron job running this tick is killed; None = no job ceiling.
     deadline: float | None = None
+    #: Recordings the model could not sort in this step; run_transcribe_step puts them off.
+    unsorted: list[str] = field(default_factory=list)
 
     @property
     def state_path(self) -> Path:
@@ -196,7 +198,11 @@ class LiveEffects:
         save_state(self.state_path, state)
 
     def extract(self, recording: LifelogRecording) -> ExtractionOutcome:
-        return build_extractor(self.env, repo_root=_REPO_ROOT)(recording)
+        try:
+            return build_extractor(self.env, repo_root=_REPO_ROOT)(recording)
+        except LifelogExtractError:
+            self.unsorted.append(recording.id)
+            raise
 
     def glossary(self) -> term_correction.Glossary:
         return lifelog_glossary(self.env)

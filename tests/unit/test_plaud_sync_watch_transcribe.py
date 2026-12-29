@@ -44,7 +44,7 @@ def test_cron_main_releases_the_watch_lock_before_transcribing_and_posts_right_a
     observed: list[bool] = []
     deadlines: list[float | None] = []
 
-    def fake_step(*, state_dir: Path, lock_path: Path, env: object, deadline: float | None) -> StepSummary:
+    def fake_step(*, state_dir: Path, lock_path: Path, env: object, deadline: float | None, notify=None) -> StepSummary:
         observed.append(_flock_is_free(lock_path))
         deadlines.append(deadline)
         return StepSummary(line="plaud-sync: transcribed=1 fallback=0 retry=0 stale=0", promoted=1)

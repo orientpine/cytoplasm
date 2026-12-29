@@ -175,7 +175,7 @@ def test_cron_main_delivers_result_when_approved_note_is_saved(
     monkeypatch.setattr(watch, "_load_env_secrets", lambda: None)
     monkeypatch.setattr(watch, "_owner_id", lambda: "9")
     monkeypatch.setattr(watch, "_discover", lambda state, _now: state)
-    monkeypatch.setattr(watch, "_transcribe", lambda: None)
+    monkeypatch.setattr(watch, "_transcribe", lambda _started: None)
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "t")
     # When: the actual runnable entry point drives an ordinary tick, never repost mode.
     exit_code = watch.main([])

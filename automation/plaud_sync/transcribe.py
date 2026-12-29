@@ -8,8 +8,8 @@ result becomes note text, and what a failure means. Every effect (MCP, S3,
 subprocess, locks, state writes) is injected; ``transcribe_live`` binds them.
 
 Two failure classes, on purpose. An *environment* failure (no toolchain, governed
-refusal, MCP or network error) retries every tick without counting — the owner fixes
-the node and the recording waits visibly in ``plaud 상태``. A *recording* failure (the
+refusal, MCP or network error) retries every tick without counting, or, once the list read
+has failed too, when ``pace`` lets Plaud be asked again — the owner fixes the node and the recording waits visibly in ``plaud 상태``. A *recording* failure (the
 CLI refused or timed out on this audio, the download broke the cap) counts toward
 ``max_attempts``; at the cap the record is promoted with the cloud transcript and the
 note's source line says so, because a lifelog note stuck forever helps nobody.
@@ -23,7 +23,7 @@ from datetime import datetime
 
 from .duration import DEFAULT_MIN_DURATION_MS, abandon_short
 from .lifelog_model import LifelogExtractError
-from .model import PlaudSyncRecord, PlaudSyncState
+from .model import PlaudSyncRecord, PlaudSyncState, canonical_recording_id
 from .note import split_lifelog_body
 from .transcribe_policy import DEFAULT_GIVE_UP, RetryPolicy, utc_now
 from .transcribe_promote import (
@@ -161,13 +161,17 @@ def run_step(
     now: Callable[[], datetime] = utc_now,
     min_duration_ms: int = DEFAULT_MIN_DURATION_MS,
     long_recording_ms: int = DEFAULT_LONG_RECORDING_MS,
+    held: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, Outcome], ...]:
-    """Preserve the public tick knobs; all cloud checks finish before any local work, each once."""
+    """Preserve the public tick knobs; all cloud checks finish before any local work, each once. ``held`` (canonical
+    ids) wait after their text could not be sorted: no slot and no call for them."""
     policy = RetryPolicy(max_attempts, give_up, now, min_duration_ms)
     outcomes: list[tuple[str, Outcome]] = []
     eligible: list[PlaudSyncRecord] = []
     moved: set[str] = set()
     for record in candidates(state, limit=len(state.records), long_ms=long_recording_ms):
+        if canonical_recording_id(record.recording_id) in held:
+            continue
         if _needs_recheck(record, policy):
             outcome, current = recheck(record, effects, policy)
             if outcome is not None:

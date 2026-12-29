@@ -40,6 +40,7 @@ from automation.interop.approval_surface import POLICY_VERSION  # noqa: E402
 from automation.plaud_sync.duration import DEFAULT_MIN_DURATION_MS  # noqa: E402
 from automation.plaud_sync.lifelog_extract_live import build_extractor  # noqa: E402
 from automation.plaud_sync import watch_runtime  # noqa: E402
+from automation.plaud_sync.pace import Notice, Pace  # noqa: E402
 from automation.plaud_sync.model import PlaudSyncState  # noqa: E402
 from automation.plaud_sync.store import (  # noqa: E402
     PlaudSyncStore,
@@ -67,10 +68,29 @@ _note_timezone = watch_runtime.note_timezone
 _masked_error = watch_runtime.masked_error
 
 
+def _tell(notice: Notice) -> bool:
+    from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref
+    from automation.owner_notice import notify_owner
+
+    now = datetime.now(UTC)
+    return notify_owner(notice.fact, message=OwnerMessage(
+        render_version="owner-ko-v6", subject_key="plaud-sync", subject=notice.subject, fact=notice.fact,
+        location=Ref(scope="none"),
+        owner=Action("open", Ref(scope="resource", search=("Plaud", "로그인")), notice.owner)
+        if notice.owner else Action("none"),
+        agent_next="쉬는 시간이 지나면 다시 읽는다", recovery="not_applicable", detail=Periodic(now, now),
+    ), fault=True)
+
+
 def _discover(state: PlaudSyncState, now: datetime) -> PlaudSyncState:
     """Fetch new recordings when the poll is due; a bad tick must not block resolve."""
     if not poll_due(state, now, _env_int("PLAUD_SYNC_POLL_SECONDS", 1800)):
         return state
+    pace = Pace.load(STATE_DIR / "pace.json")
+    if pace.waiting(now):
+        return state
+    held = pace.held_recordings(now)
+    answered = False
     try:
         from automation.plaud_sync.fetch import fetch_recordings
         from automation.plaud_sync.mcp_client import PlaudMcpClient
@@ -82,8 +102,9 @@ def _discover(state: PlaudSyncState, now: datetime) -> PlaudSyncState:
         min_duration_ms = _env_int("PLAUD_SYNC_MIN_DURATION_MS", DEFAULT_MIN_DURATION_MS)
         with PlaudMcpClient() as client:
             recordings = fetch_recordings(
-                client, date_from=date_from, known=known_recording_ids(state), min_duration_ms=min_duration_ms,
+                client, date_from=date_from, known=known_recording_ids(state) | held, min_duration_ms=min_duration_ms,
             )
+        answered = True
         initial_status = "transcribing" if transcribe_live.enabled(os.environ) else "planned"
         result = plan_new_records(
             state,
@@ -108,12 +129,21 @@ def _discover(state: PlaudSyncState, now: datetime) -> PlaudSyncState:
             print(line, file=sys.stderr)
         for recording_id in result.deferred:
             print(
-                f"plaud-sync: field extraction failed; retry next poll: {recording_id}",
+                f"plaud-sync: field extraction failed; put off: {recording_id}",
                 file=sys.stderr,
             )
     except Exception as error:  # noqa: BLE001 - discovery is best-effort; resolve must still run
         print(f"plaud-sync discovery error: {_masked_error(error)}", file=sys.stderr)
+        if answered:
+            pace.local_failed(now)
+        else:
+            pace.read_failed(error, now, _tell)
+        pace.save()
         return state
+    pace.read_worked()
+    if initial_status == "planned":  # else the transcription step sorts, and keeps the count there
+        pace.sorted_out(sorted_=result.planned, failed=result.deferred, now=now, notify=_tell)
+    pace.save()
     return result.state
 
 
@@ -179,13 +209,17 @@ def run_once(now: datetime) -> ResolveResult:
     return result
 
 
-def _transcribe() -> transcribe_live.StepSummary | None:
+def _transcribe(started: datetime) -> transcribe_live.StepSummary | None:
+    """``started``: when this tick began. Judged by the present, a wait that ends between the list read and this step
+    would let the step ask a Plaud the list read had just left alone."""
+    if Pace.load(STATE_DIR / "pace.json").plaud_waiting(started):
+        return None  # every transcription begins with a call to Plaud
     try:
         # The CLI must stop inside the job's own ceiling: a job killed mid-CLI leaves the attempt
         # uncounted, so one recording longer than the ceiling held the queue head every tick (2026-11-20).
         return transcribe_live.run_transcribe_step(
             state_dir=STATE_DIR, lock_path=LOCK_PATH, env=os.environ,
-            deadline=_STARTED + SCRIPT_TIMEOUT,
+            deadline=_STARTED + SCRIPT_TIMEOUT, notify=_tell,
         )
     except Exception as error:  # noqa: BLE001 - best-effort like discovery; this tick's approvals already ran
         print(f"plaud-sync transcribe error: {_masked_error(error)}", file=sys.stderr)
@@ -218,7 +252,10 @@ def _reprocess(recording_id: str) -> bool:
     """Queue one finished recording for a fresh transcription (owner-run, never a sweep)."""
     from automation.plaud_sync.repost import reprocess
 
-    return reprocess(PlaudSyncStore(STATE_PATH), recording_id)
+    queued = reprocess(PlaudSyncStore(STATE_PATH), recording_id)
+    if queued:
+        Pace.load(STATE_DIR / "pace.json").forget(recording_id)
+    return queued
 
 
 def _reprocess_targets(argv: list[str]) -> tuple[str, ...]:
@@ -273,10 +310,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for line in migrate_file(STATE_PATH, apply="--apply" in args):
                     print(line)
                 return 0
+            started = datetime.now(UTC)
             lines = _run(args)
         # watch.lock is released here on purpose: local transcription runs for tens of
         # minutes and must not hold the next tick's ✅ hostage (transcribe_live docstring).
-        step = _transcribe()
+        step = _transcribe(started)
         if step is not None:
             lines.extend(filter(None, [step.line]))
             if step.promoted and (lock := acquire_single_instance_lock(LOCK_PATH)) is not None:

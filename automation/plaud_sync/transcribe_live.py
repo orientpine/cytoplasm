@@ -19,6 +19,7 @@ from automation.typing_compat import override
 from .duration import DEFAULT_MIN_DURATION_MS
 from .mcp_client import PlaudMcpClient as PlaudMcpClient
 from .model import PlaudSyncState
+from .pace import Notify, Pace
 from .store import load_state as load_state
 from .transcribe import DEFAULT_MAX_ATTEMPTS, candidates, run_step
 from .transcribe_journal import StepSummary as StepSummary, summarize
@@ -27,6 +28,7 @@ from .transcribe_live_effects import (
     DEFAULT_CLI_TIMEOUT as DEFAULT_CLI_TIMEOUT,
     SCRIPTS_ENV as SCRIPTS_ENV,
     LiveEffects as _LiveEffects,
+    _BlockingLock,
     cli_path as cli_path,
 )
 from .transcribe_model import Outcome
@@ -61,8 +63,10 @@ def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
 def run_transcribe_step(
     *, state_dir: Path, lock_path: Path, env: Mapping[str, str],
     now: Callable[[], datetime] = utc_now, deadline: float | None = None,
+    notify: Notify = lambda _notice: False,
 ) -> StepSummary | None:
-    """One transcription slot; deadline is the monotonic instant the job running it is killed."""
+    """One transcription slot; deadline is the monotonic instant the job running it is killed. A recording whose
+    transcript the model could not sort is tried less and less often (``pace``)."""
     if not enabled(env):
         return None
     state_path = state_dir / "state.json"
@@ -72,9 +76,12 @@ def run_transcribe_step(
         state = load_state(state_path)
         if not candidates(state, limit=1):
             return None
+        pace = Pace.load(state_dir / "pace.json")
+        effects = LiveEffects(state_dir=state_dir, lock_path=lock_path, env=env, deadline=deadline)
         outcomes = run_step(
             state,
-            effects=LiveEffects(state_dir=state_dir, lock_path=lock_path, env=env, deadline=deadline),
+            effects=effects,
+            held=pace.held_recordings(now()),
             limit=limit if acquired else 0,
             max_attempts=_env_int(env, "PLAUD_SYNC_TRANSCRIBE_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
             give_up=_env_int(env, "PLAUD_SYNC_TRANSCRIBE_GIVE_UP", DEFAULT_GIVE_UP),
@@ -82,6 +89,12 @@ def run_transcribe_step(
             long_recording_ms=_env_int(env, "PLAUD_SYNC_LONG_RECORDING_MS", DEFAULT_LONG_RECORDING_MS),
             now=now,
         )
+        ready = [key for key, outcome in outcomes if outcome in ("planned", "fallback")]
+        if effects.unsorted or ready:
+            with _BlockingLock(lock_path):
+                pace = Pace.load(state_dir / "pace.json")  # as it is now: the run above may have taken an hour
+                pace.sorted_out(sorted_=ready, failed=effects.unsorted, now=now(), notify=notify)
+                pace.save()
     if not acquired and not outcomes:
         return StepSummary(BUSY_LINE, 0)
     return summarize(outcomes, load_state(state_path))

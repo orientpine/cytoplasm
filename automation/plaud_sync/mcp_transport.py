@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -13,6 +14,7 @@ from typing import Final, TypeAlias
 
 
 _STDERR_TAIL_LENGTH: Final = 500
+_EXIT_WAIT: Final = 2.0
 
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -99,11 +101,16 @@ class StdioMcpTransport:
         except queue.Empty:
             return None
 
-    def with_stderr_tail(self, message: str) -> str:
-        """Add the completed process's diagnostic tail to a failure message."""
+    def with_stderr_tail(self, message: str, *, ending: bool = False) -> str:
+        """Add the completed process's diagnostic tail to a failure message.
+
+        ``ending``: the server closed its output, so it is about to exit; its last words are worth a short wait."""
         process = self._process
+        if ending and process is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                _ = process.wait(timeout=_EXIT_WAIT)
         if process is not None and process.poll() is not None and self._stderr_thread is not None:
-            self._stderr_thread.join()
+            self._stderr_thread.join(timeout=_EXIT_WAIT)  # a child of npx may still hold it open
         with self._stderr_lock:
             tail = self._stderr_tail
         return f"{message}; stderr: {tail or '<empty>'}"

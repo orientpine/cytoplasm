@@ -155,7 +155,7 @@ class PlaudMcpClient:
                     raise error
                 case EndOfStream():
                     raise PlaudMcpError(
-                        self._transport.with_stderr_tail("MCP server closed stdout before responding")
+                        self._transport.with_stderr_tail("MCP server closed stdout before responding", ending=True)
                     )
                 case unreachable:
                     assert_never(unreachable)
