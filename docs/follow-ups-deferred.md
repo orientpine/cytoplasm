@@ -2891,3 +2891,12 @@ runtime-package 프로브의 `cron/` 오탐을 고쳤다. 그 과정에서 드�
 ## 기관메일 수집 반복 실패 원인 조사에서 남긴 것 (2026-10-24)
 
 - **시간 초과 stderr 가 「분류 안 됨」으로 남는다** — 수집 실패의 `failure_signature` 표지는 대소문자를 가린 `Timeout` 만 찾아 `CDP command timed out`·`Operation timed out` 이 `unclassified`, 오류 코드는 인증·브라우저 미정(`auth_or_browser_error`)이 된다 → `mailon_interface.failure_signatures` 와 `mailon_failure.BROWSER_SIGNATURES` 에 시간 초과 표지를 더한다(인터페이스 문서와 함께). 영향: 진단 문구만, 수집 동작 무관. 심각도 낮음. [해소 2026-12-01: `mailon_interface.failure_signatures` 에 `cdp_timeout`(`CDP command timed out`)·`browser_daemon_busy`(`Resource temporarily unavailable`)·`operation_timeout`(`Operation timed out`)을 더하고 `mailon_failure.BROWSER_SIGNATURES` 에 넣었다. 같은 PR 에서 수집이 느린 페이지 실패를 회차 안에서 한 번 다시 시도한다([기관메일 10분 수집](기능소개/기관메일-10분-수집과-지금-수집.md)).]
+
+## 기관메일 느린 페이지 분류 보강에서 남긴 것 (2026-12-14)
+
+- **낮음 · 로그인 페이지를 떠나지 않은 실패는 여전히 미정이다**: mailon `login.py` 는 로그인 제출 뒤 정해진 대기(2026-12-21 부터 60초, 그 전 25초) 안에 `/integrated/login` 을 떠나지 않으면 `login did not leave` 를 남기는데, 잘못된 OTP 와 멈춘 제출을 가리지 못해 `unclassified` → `auth_or_browser_error` 이고 정기 작업 고장은 두 번째 연속 실패에 열린다. 2026-12-13·14 두 번 모두 느린 구간이었고 앞뒤 로그인은 같은 자격증명으로 성공했다(2026-12-21 정정: 3주 2,279번 중 최대 11초라던 그 표본 밖에서, 08-23~12-21 성공 로그인 7,431번의 제출→성공은 p99 4.3초지만 최대 30.9초(12-18 06:26Z)·23.7초·21.1초가 있었다). → 진짜 거부 한 번을 관측해 웹메일이 내는 거부 표시(문구·대화상자)를 확인한 뒤, 그 표시가 있으면 `login_error`, 없으면 브라우저 쪽으로 가르는 판정을 `login.py` 에 넣는다. 영향: 느린 날 고장이 한 시간 유예 없이 열릴 수 있음 · 심각도 낮음. [일부 해소 2026-12-21: 25초가 느린 아침의 정상 제출을 끊던 쪽은 대기를 60초로 늘려(노드 값 `MAILON_LOGIN_LEAVE_S`) 막았다 — 25초에 끊긴 여섯 번(10-02·12-13·12-14·12-18·12-19·12-21)은 모두 다음 틱에 같은 자격증명으로 성공했고, 재제출은 하지 않는다. 60초를 넘기고도 남는 실패를 거부와 가르는 판정은 그대로 남는다. 회귀 `tests/unit/test_mailon_login_leave_wait.py`.]
+  ↳ 처리(2026-12-29 · 해소): `login.py` 가 로그인 화면이 받은 서버 답을 읽어 거절(`login_stopped`)·서버 고장(`login_unanswered`)을 가르고, 답을 읽지 못한 경우만 미정으로 남긴다. 소개 `docs/기능소개/기관메일-로그인-거절-멈춤.md`, 시험 `tests/unit/test_mailon_login_guard.py`.
+
+## 기관메일 10분 수집 착지 후 남긴 것 (2026-10-19)
+- MailOn 로그인 세션 재사용(쿠키 저장)으로 로그인 횟수 줄이기 — 지금은 실행마다 새 agent-browser 세션을 만들고 닫을 때 프로필을 지워 쿠키가 남지 않는다(`skills/mail/vendor/mailon/browser.py` `unique_session_name`·`ephemeral`). 재사용하려면 수집 전용 고정 프로필 + 세션 만료 감지 + 발송 세션과의 격리를 새로 설계해야 해서 이번 범위에서 뺐다. 영향: 10분 주기 하루 약 100번 로그인(전보다 8배). 조치: 1~2주 운영하며 MailOn 쪽 로그인 거부·추가 인증이 보이면 이 설계를 먼저, 5분 주기는 그 뒤.
+  ↳ 처리(2026-12-29 · 해소): `session_store.py` 가 수집의 쿠키를 다음 수집에 넘긴다. 만료면 그 자리에서 한 번 로그인하고, 발송과는 나눠 쓰지 않는다. 소개 `docs/기능소개/기관메일-로그인-거절-멈춤.md`, 시험 `tests/unit/test_mailon_login_guard.py`.

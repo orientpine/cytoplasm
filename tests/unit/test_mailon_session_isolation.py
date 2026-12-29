@@ -172,7 +172,8 @@ class _FakeBrowser:
 
 
 @pytest.fixture(autouse=True)
-def _deterministic_login_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _deterministic_login_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_Cfg, "data_dir", tmp_path, raising=False)
     _CLOCK["now"] = 0.0
     monkeypatch.setattr(login_mod, "generate_code", lambda _secret: "123456")
     monkeypatch.setattr(login_mod, "seconds_until_next_code", lambda: 30)

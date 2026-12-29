@@ -20,12 +20,12 @@ from typing import Final
 from mailon_interface import REAUTH_GUIDANCE
 
 #: Signatures that really do mean the credential/login flow failed.
-AUTH_SIGNATURES: Final = frozenset({"login_error", "login_dom_ipt_id"})
+AUTH_SIGNATURES: Final = frozenset({"login_stopped", "login_error", "login_dom_ipt_id"})
 #: Signatures that mean the browser or the page never got far enough to try.
 BROWSER_SIGNATURES: Final = frozenset(
     {"browser_error", "timeout", "inbox_folder_uid_selector", "page_not_booted",
      "cdp_timeout", "browser_daemon_busy", "operation_timeout", "login_form_not_ready",
-     "command_timeout", "page_script_error", "retry_deadline", "agent_browser_error"}
+     "login_unanswered", "command_timeout", "page_script_error", "retry_deadline", "agent_browser_error"}
 )
 
 BROWSER_GUIDANCE: Final = (

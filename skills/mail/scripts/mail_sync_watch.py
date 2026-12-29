@@ -20,6 +20,12 @@ also starts over when the store's newest mail (the newest date the tick lists ba
 the last tick; only a store that stays as it was keeps counting. Every ``list --sync`` takes this
 file's collection lock, so two syncs never write the store at once: the tick hands its held lock
 to the wrapper it runs (``MAIL_SYNC_LOCK_FD``) instead of waiting on itself.
+
+2026-12-29: a login the webmail refused stops every login on the mailon side (``login_guard``: the
+page locks an account after a few failures), and this watcher tells the owner once, in his words.
+Ticks after that say ``CRON-TIMER-SKIP``, so the open fault stays open, until the login settings
+change or a person runs ``mail_wrapper.py login-release``. A webmail that is down or slow is asked
+again after 10, 20, 40, 80, then every 120 minutes, and every 10 again once a collection works.
 """
 from __future__ import annotations
 
@@ -33,7 +39,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -55,6 +61,22 @@ LOCK_FD_ENV: Final = "MAIL_SYNC_LOCK_FD"
 #: --now waits at most this long for a running collection before giving up.
 NOW_WAIT_SECONDS: Final = 1500
 KST: Final = timezone(timedelta(hours=9))
+RETRY_FIRST: Final = timedelta(minutes=10)
+RETRY_MAX: Final = timedelta(hours=2)
+#: A wait of whole ticks must not miss its tick by the timer's own jitter.
+TICK_SLACK: Final = timedelta(minutes=1)
+#: Failures the webmail had no part in (not_found: it answered, the store is still empty).
+_LOCAL_FAILURES: Final = frozenset({"not_mounted", "config_error", "environment_error", "usage_error", "not_found"})
+#: mailon ``login_guard`` stop kinds in the owner's words; an unknown one reads as a plain refusal.
+_REFUSALS: Final = {
+    "password": "아이디나 비밀번호가 맞지 않는다고 해요",
+    "otp": "OTP 번호가 맞지 않는다고 해요(다음 번호로 한 번 더 해 봤어요)",
+    "locked": "여러 번 틀려서 계정이 잠겼다고 해요",
+    "email_code": "이메일로 보낸 인증번호를 넣으라고 해요",
+    "password_expired": "비밀번호를 새로 바꾸라고 해요",
+    "undecided": "세 번 연달아 로그인되지 않았는데 까닭을 알려 주지 않아요",
+}
+_REFUSED: Final = "로그인을 받아 주지 않아요"
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _LONG_DIGITS = re.compile(r"\d{5,}")
 
@@ -145,11 +167,22 @@ def _newest(payload: dict) -> str | None:
     return max(dates, default=None)
 
 
-def _collect(scope: list[str], held) -> tuple[bool, int | None, str | None, str]:
-    """Run one sync under the held lock: (collected, new mails or None, newest stored date, detail)."""
+class Collection(NamedTuple):
+    """What one sync did. ``stop`` is mailon's refusal to log in (``kind``, ``since``)."""
+
+    collected: bool
+    new: int | None = None
+    newest: str | None = None
+    detail: str = ""
+    code: str = ""
+    stop: dict | None = None
+
+
+def _collect(scope: list[str], held) -> Collection:
+    """Run one sync under the held lock."""
     cli = _cli()
     if not cli.exists():
-        return False, None, None, "mail skill is not mounted"
+        return Collection(False, detail="mail skill is not mounted", code="not_mounted")
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, agent-owned script
             [sys.executable, str(cli), "list", "--sync", "--limit", str(SYNC_LIMIT), *scope],
@@ -158,12 +191,12 @@ def _collect(scope: list[str], held) -> tuple[bool, int | None, str | None, str]
             pass_fds=(held.fileno(),),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return False, None, None, type(error).__name__
+        return Collection(False, detail=type(error).__name__)
     payload = _payload(result.stdout)
     sync = payload.get("sync") if isinstance(payload.get("sync"), dict) else {}
     if result.returncode == 0 and sync.get("exit_code") == 0:
         new = sync.get("new_mails")
-        return True, new if isinstance(new, int) else None, _newest(payload), ""
+        return Collection(True, new if isinstance(new, int) else None, _newest(payload))
     parts = [f"rc={result.returncode}"]
     error_code, signature = payload.get("error_code"), payload.get("failure_signature")
     if sync.get("fallback"):
@@ -185,7 +218,9 @@ def _collect(scope: list[str], held) -> tuple[bool, int | None, str | None, str]
         parts.append(f"failure_signature={signature}")
     if sync.get("fallback"):
         parts.append(f"fallback={sync['fallback']}")
-    return False, None, None, _redact(" ".join(parts))[:200]
+    stop = payload.get("login_stop")
+    return Collection(False, detail=_redact(" ".join(parts))[:200], code=error_code or "",
+                      stop=stop if isinstance(stop, dict) else None)
 
 
 def _now() -> datetime:
@@ -252,16 +287,104 @@ def now(words: list[str] | None = None) -> int:
         print("MAIL-SYNC-NOW busy: a collection is still running; try again shortly")
         return 1
     with held:
-        collected, new, _newest_date, detail = _collect(scope, held)
-    if collected:
-        print(f"MAIL-SYNC-NOW ok new={new if new is not None else '?'}")
+        done = _collect(scope, held)
+    if done.collected:
+        _collection_works()
+        print(f"MAIL-SYNC-NOW ok new={done.new if done.new is not None else '?'}")
         return 0
-    print(f"MAIL-SYNC-NOW failed {detail}"[:300])
+    print(f"MAIL-SYNC-NOW failed {done.detail}"[:300])
     return 1
+
+
+def _state_path(name: str) -> Path:
+    return Path.home() / ".local/state/autophagy/mail-sync" / name
+
+
+def _read_state(name: str) -> dict:
+    try:
+        state = json.loads(_state_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _write_state(name: str, state: dict) -> None:
+    path = _state_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(state) + "\n")
+    os.replace(tmp, path)
+
+
+def _collection_works() -> None:
+    _state_path("retry.json").unlink(missing_ok=True)
+    _state_path("login-stop.json").unlink(missing_ok=True)
+
+
+def _waiting(now: datetime) -> bool:
+    """Is a webmail that failed the last ticks still left alone?"""
+    try:
+        until = datetime.fromisoformat(str(_read_state("retry.json").get("not_before")))
+    except ValueError:
+        return False
+    return now < until <= now + RETRY_MAX
+
+
+def _wait_longer(started: datetime) -> None:
+    failures = int(_read_state("retry.json").get("failures", 0)) + 1
+    wait = min(RETRY_FIRST * 2 ** min(failures - 1, 10), RETRY_MAX)
+    _write_state("retry.json", {"failures": failures,
+                                "not_before": (started + wait - TICK_SLACK).isoformat()})
+
+
+def stop_text(kind: str) -> str:
+    """What stopped and what the owner does to start it again."""
+    why = _REFUSALS.get(kind, _REFUSED)
+    return (f"기관메일(메일온) 받기를 멈췄어요. 메일온이 {why}. 계속 시도하면 계정이 잠길 수 있어서 "
+            "더는 로그인하지 않고, 기관메일 보내기도 함께 멈춰 있어요. "
+            "먼저 mailon.kr 에 직접 로그인해 봐 주세요. 비밀번호나 OTP를 새로 바꾸셨으면 짱돌에게 "
+            "\"메일온 비밀번호 바꿨어\"라고 말해 주세요. 새 값을 넣는 곳을 알려 드리고, 넣으면 저절로 다시 받아요. "
+            "바꾼 것 없이 로그인이 잘 되면 짱돌에게 \"메일 다시 받아\"라고 말해 주세요.")
+
+
+def _tell_owner(kind: str) -> bool:
+    """One notice through the owner facade; False is tried again on the next tick."""
+    root = str(_live_module("mail_runtime").repo_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from automation.interop import owner_message
+        from automation.interop.owner_message import Action, OwnerMessage, Ref, Result
+        from automation.owner_notice import notify_owner
+    except ImportError as error:
+        print(f"NOTIFY-FAIL {type(error).__name__}", file=sys.stderr)
+        return False
+    text = stop_text(kind)
+    return notify_owner(text, message=OwnerMessage(
+        subject_key="mail-sync-login-stop", subject="기관메일 받기 멈춤", fact=text,
+        location=Ref(scope="none"), owner=Action("none"), agent_next=None, recovery="not_applicable",
+        detail=Result("executed"),
+        render_version="owner-ko-v5" if "owner-ko-v5" in getattr(owner_message, "RENDER_VERSIONS", ()) else "owner-ko-v1",
+    ))
+
+
+def _stopped(stop: dict) -> bool:
+    """Tell the owner about this stop. True when he already knew, so the tick has nothing to add."""
+    if _read_state("login-stop.json") == stop:
+        return True
+    if _tell_owner(str(stop.get("kind"))):
+        _write_state("login-stop.json", stop)
+    return False
 
 
 def main() -> int:
     _load_env_secrets()
+    started = _now()
+    if _waiting(started):
+        print("CRON-TIMER-SKIP reason=webmail-wait")
+        return 0
     held = collection_lock(0)
     if held is None:
         # A collection (an on-request one) is running; the next tick follows it. The runner must not
@@ -269,41 +392,40 @@ def main() -> int:
         print("CRON-TIMER-SKIP reason=collection-busy")
         return 0
     with held:
-        collected, new, newest, detail = _collect(_scope(), held)
-    _record_collection(Path.home(), collected, new, newest, _now())
-    if not collected:
-        print(f"{WATCH_NAME} error: {detail}"[:300])
-    return 0 if collected else 1
+        done = _collect(_scope(), held)
+    if done.stop and _stopped(done.stop):
+        print("CRON-TIMER-SKIP reason=login-stopped")
+        return 0
+    _record_collection(done, _now())
+    if done.collected:
+        _collection_works()
+        return 0
+    if done.stop:
+        _state_path("retry.json").unlink(missing_ok=True)
+    elif done.code not in _LOCAL_FAILURES:
+        _wait_longer(started)
+    print(f"{WATCH_NAME} error: {done.detail}"[:300])
+    return 1
 
 
-def _record_collection(home: Path, collected: bool, new: int | None, newest: str | None,
-                       now: datetime) -> None:
+def _record_collection(done: Collection, now: datetime) -> None:
     """Keep the result doctor's meaning check needs, not another failure incident.
 
     The quiet count starts over when this tick stored mail or the store's newest mail moved since
     the last tick (another sync stored it first, issue #256); a store that stays put keeps counting.
     """
-    path = home / ".local/state/autophagy/mail-sync/collection.json"
-    try:
-        previous = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        previous = {}
+    previous = _read_state("collection.json")
     streak = int(previous.get("zero_weekday_streak", 0))
     seen = previous.get("newest_mail") if isinstance(previous.get("newest_mail"), str) else None
-    moved = newest is not None and seen is not None and newest > seen
+    moved = done.newest is not None and seen is not None and done.newest > seen
     local = now.astimezone(KST)
-    if not _workday(local, home) or (collected and (new != 0 or moved)):
+    if not _workday(local, Path.home()) or (done.collected and (done.new != 0 or moved)):
         streak = 0  # a day off or new mail starts over; Friday's count never alarms on Monday
-    elif collected and 9 <= local.hour < 20:
+    elif done.collected and 9 <= local.hour < 20:
         streak += 1
-    payload = {"last_run_at": now.isoformat(), "last_status": "ok" if collected else "error",
-               "new_mails": new, "zero_weekday_streak": streak, "newest_mail": newest or seen}
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload) + "\n")
-    os.replace(tmp, path)
+    _write_state("collection.json", {
+        "last_run_at": now.isoformat(), "last_status": "ok" if done.collected else "error",
+        "new_mails": done.new, "zero_weekday_streak": streak, "newest_mail": done.newest or seen})
 
 
 if __name__ == "__main__":

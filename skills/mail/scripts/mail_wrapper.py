@@ -57,6 +57,7 @@ from mail_wrapper_read import (
     without_bcc,
     build_subprocess_env,  # noqa: F401 - stable public helper re-export
     classify_stderr,
+    login_stop,
     mask_value,
     run_mailon,
     slow_page_seen,
@@ -89,6 +90,9 @@ def _mailon_failure(command: str, rc: int, stderr: str, *, slow: bool = False, *
         "failure_signature": classify_stderr(stderr),
         **extra,
     }
+    stopped = login_stop(stderr)
+    if stopped:  # mail-sync-watch tells the owner once and waits
+        detail["login_stop"] = stopped
     if slow:  # the run met a slow page before it failed (only `list --sync` reads its output)
         detail["slow_page_seen"] = True
     if rc == 2:
@@ -313,6 +317,14 @@ def cmd_status(args) -> int:
     return _emit(payload, 0)
 
 
+def cmd_login_release(args) -> int:
+    """After a refused login a person allows the next one; no login happens here."""
+    rc, _out, err = run_mailon(_cfg(), ["login-release"])
+    if rc != 0:
+        return _mailon_failure("login-release", rc, err)
+    return _emit({"wrapper": WRAPPER_VERSION, "command": "login-release", "status": "ok"}, 0)
+
+
 def _last_json_dict(out: str) -> dict | None:
     for chunk in (out.strip(), *reversed(out.strip().splitlines())):
         try:
@@ -405,6 +417,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name", required=True)
     s.add_argument("--masked", action="store_true", default=False)
     s.set_defaults(fn=cmd_resolve)
+
+    s = sub.add_parser(
+        "login-release", help="allow logins again after the webmail refused one (local, no login)")
+    s.set_defaults(fn=cmd_login_release)
 
     s = sub.add_parser("status", help="mailon status parsed to JSON")
     s.set_defaults(fn=cmd_status)

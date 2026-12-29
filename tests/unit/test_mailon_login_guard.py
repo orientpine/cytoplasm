@@ -1,0 +1,326 @@
+"""mailon stops logging in once the webmail refused the account (2026-12-29).
+
+The collection used to put the same credentials in every 10 minutes after a refusal, and mailon.kr
+locks an account after a few. The fake page answers as the real integratedLogin.js reports it
+(``result`` / ``tf`` / ``msg`` reduced to flags by the submit script); the submit script itself was
+run against a fake server in a real browser for this change.
+"""
+from __future__ import annotations
+
+import json
+import stat
+import sys
+import types
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+for _name, _attrs in (("pyotp", {"TOTP": lambda *_a, **_k: None}), ("dotenv", {"load_dotenv": lambda *_a, **_k: None})):
+    if _name not in sys.modules:  # the vendor venv has them, this one does not
+        _module = types.ModuleType(_name)
+        _module.__dict__.update(_attrs)
+        sys.modules[_name] = _module
+for _path in ("skills/mail/vendor", "skills/mail/scripts"):
+    if str(_ROOT / _path) not in sys.path:
+        sys.path.insert(0, str(_ROOT / _path))
+
+import mail_wrapper_read  # noqa: E402
+import mailon_failure  # noqa: E402
+from mailon import login as login_mod  # noqa: E402
+from mailon import login_guard, session_store  # noqa: E402
+from mailon import main as mailon_main  # noqa: E402
+from mailon.browser import BrowserError  # noqa: E402
+from mailon.login_guard import LoginError, LoginStopped, LoginUnanswered  # noqa: E402
+
+LOGIN = "https://mailon.kr/integrated/login"
+MAIL = "https://mailon.kr/mail"
+
+
+@dataclass(frozen=True)
+class _Cfg:
+    data_dir: Path
+    mailon_id: str = "qa@example.invalid"
+    mailon_pw: str = "dummy"
+    totp_secret: str = "AAAAAAAAAAAAAAAA"
+    login_url: str = "https://mailon.kr/"
+
+
+def _no(field: str, **flags: bool) -> dict:
+    return {"key": "ok", "sent": True, "answer": {"status": 200, "ok": False, "field": field, **flags}}
+
+
+OK = {"key": "ok", "sent": True, "answer": {"status": 200, "ok": True}}
+PASSWORD, OTP = _no("0"), _no("2")
+NOTHING: dict = {"key": None, "sent": False, "answer": None}
+
+
+class _Webmail:
+    """One answer per submit; ``OK`` goes on to ``lands``."""
+
+    def __init__(self, *answers: dict, lands: str = MAIL) -> None:
+        self.answers, self.lands = list(answers), lands
+        self.submits = self.opens = 0
+        self.url, self.seen, self.codes = "about:blank", dict(NOTHING), []
+        self.cookies: list[dict] = []
+
+    def open(self, _url: str) -> None:
+        self.opens += 1
+        self.url = LOGIN
+
+    def current_url(self) -> str:
+        return self.url
+
+    def wait_ms(self, ms: int) -> None:
+        _CLOCK["now"] += ms / 1000
+
+    def find_click(self, *_a, **_k) -> None:
+        raise BrowserError("no popup")
+
+    def fill(self, ref: str, value: str) -> None:
+        if "otp" in ref:
+            self.codes.append(value)
+
+    def eval_js(self, js: str) -> str:
+        if js != login_mod._SUBMIT_JS:
+            return '"ready"'
+        self.submits += 1
+        self.seen = self.answers.pop(0)
+        if self.seen is OK:
+            self.url = self.lands
+        return '"ok"'
+
+    def eval_json(self, js: str):
+        return self.seen if js == login_mod._ANSWER_JS else "Sign in"
+
+
+_CLOCK = {"now": 0.0}
+
+
+@pytest.fixture(autouse=True)
+def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Cfg:
+    _CLOCK["now"] = 0.0
+    monkeypatch.delenv("MAILON_SESSION_MAX_AGE_S", raising=False)
+    monkeypatch.setattr(login_mod.time, "monotonic", lambda: _CLOCK["now"])
+    monkeypatch.setattr(login_mod.time, "sleep", lambda s: _CLOCK.__setitem__("now", _CLOCK["now"] + s))
+    monkeypatch.setattr(login_mod, "seconds_until_next_code", lambda: 30 - int(_CLOCK["now"]) % 30)
+    monkeypatch.setattr(login_mod, "generate_code", lambda _secret: f"code-{int(_CLOCK['now']) // 30}")
+    return _Cfg(tmp_path)
+
+
+@pytest.mark.parametrize("answer,kind", [
+    (PASSWORD, "password"), (_no("0", locked=True), "locked"), (_no("1", email=True), "email_code"),
+    (_no("undefined"), "refused"),
+])
+def test_a_refusal_stops_every_later_login(cfg: _Cfg, answer: dict, kind: str) -> None:
+    page = _Webmail(answer)
+    with pytest.raises(LoginStopped) as first:
+        login_mod.login(page, cfg)
+    assert (first.value.kind, page.submits) == (kind, 1)
+    # When: the next collection, a send, a name lookup try again with the same settings.
+    later = _Webmail()
+    with pytest.raises(LoginStopped) as again:
+        login_mod.login(later, cfg)
+    # Then: the site is not even opened, and it is still the same stop.
+    assert later.opens == 0 and again.value.since == first.value.since
+
+
+def test_an_expired_password_is_not_a_login(cfg: _Cfg) -> None:
+    with pytest.raises(LoginStopped) as stopped:
+        login_mod.login(_Webmail(OK, lands="https://mailon.kr/changePassword"), cfg)
+    assert stopped.value.kind == "password_expired"
+
+
+@pytest.mark.parametrize("field", ["mailon_id", "mailon_pw", "totp_secret"])
+def test_changed_settings_are_tried_again(cfg: _Cfg, field: str) -> None:
+    with pytest.raises(LoginStopped):
+        login_mod.login(_Webmail(PASSWORD), cfg)
+    login_mod.login(_Webmail(OK), replace(cfg, **{field: "changed"}))
+
+
+def test_a_person_can_release_the_stop(cfg: _Cfg, monkeypatch, capsys) -> None:
+    with pytest.raises(LoginStopped):
+        login_mod.login(_Webmail(PASSWORD), cfg)
+    monkeypatch.setattr(mailon_main, "load_config", lambda: cfg)
+    assert mailon_main.main(["login-release"]) == 0
+    login_mod.login(_Webmail(OK), cfg)
+
+
+def test_a_refused_otp_gets_the_next_code_once(cfg: _Cfg) -> None:
+    page = _Webmail(OTP, OK)
+    login_mod.login(page, cfg)
+    assert page.submits == 2 and len(set(page.codes)) == 2
+
+
+def test_a_second_refused_otp_stops_with_no_third_try(cfg: _Cfg) -> None:
+    page = _Webmail(OTP, OTP)
+    with pytest.raises(LoginStopped) as stopped:
+        login_mod.login(page, cfg)
+    assert (stopped.value.kind, page.submits) == ("otp", 2)
+
+
+def test_the_otp_retry_is_not_renewed_by_a_run_that_died_between(cfg: _Cfg) -> None:
+    class _Dies(_Webmail):
+        def open(self, url: str) -> None:
+            if self.submits:
+                raise BrowserError("gone")
+            super().open(url)
+
+    with pytest.raises(BrowserError) as died:
+        login_mod.login(_Dies(OTP), cfg)
+    assert died.value.credentials_submitted
+    page = _Webmail(OTP)
+    with pytest.raises(LoginStopped):
+        login_mod.login(page, cfg)
+    assert page.submits == 1
+
+
+@pytest.mark.parametrize("seen", [
+    {"key": "failed", "sent": False, "answer": None},
+    {"key": "asked", "sent": False, "answer": None},
+    {"key": "ok", "sent": True, "answer": None},
+    {"key": "ok", "sent": True, "answer": {"status": 502, "failed": True}},
+    {"key": "ok", "sent": True, "answer": {"status": 0, "failed": True}},
+])
+def test_a_failing_server_never_stops_the_logins(cfg: _Cfg, seen: dict) -> None:
+    for _ in range(login_guard.UNDECIDED_LIMIT + 2):
+        with pytest.raises(LoginUnanswered) as failed:
+            login_mod.login(_Webmail(seen), cfg)
+    signature = mail_wrapper_read.classify_stderr(f"FAIL: {failed.value}")
+    assert mailon_failure.classify_exit_two(signature)[0] == "browser_error"
+    login_mod.login(_Webmail(OK), cfg)
+
+
+@pytest.mark.parametrize("seen", [NOTHING, {"key": "ok", "sent": True, "answer": {"status": 200, "failed": True}}])
+def test_logins_nobody_can_read_stop_after_the_third(cfg: _Cfg, seen: dict) -> None:
+    for _ in range(login_guard.UNDECIDED_LIMIT):
+        with pytest.raises(LoginError, match="login did not leave"):
+            login_mod.login(_Webmail(seen), cfg)
+    page = _Webmail(OK)
+    with pytest.raises(LoginStopped) as stopped:
+        login_mod.login(page, cfg)
+    assert (stopped.value.kind, page.opens) == ("undecided", 0)
+
+
+def test_a_login_that_works_starts_the_count_over(cfg: _Cfg) -> None:
+    for answers in ((NOTHING,), (NOTHING,), (OK,), (NOTHING,), (NOTHING,), (OK,)):
+        with pytest.raises(LoginError) if answers == (NOTHING,) else _passes():
+            login_mod.login(_Webmail(*answers), cfg)
+
+
+def _passes():
+    import contextlib
+    return contextlib.nullcontext()
+
+
+def test_the_state_file_is_private_and_holds_no_secret(cfg: _Cfg) -> None:
+    with pytest.raises(LoginStopped):
+        login_mod.login(_Webmail(PASSWORD), cfg)
+    path = cfg.data_dir / login_guard.STATE_NAME
+    text = path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not any(secret in text for secret in (cfg.mailon_id, cfg.mailon_pw, cfg.totp_secret))
+
+
+def test_an_unreadable_state_file_means_no_login(cfg: _Cfg) -> None:
+    (cfg.data_dir / login_guard.STATE_NAME).write_text("{")
+    page = _Webmail(OK)
+    with pytest.raises(LoginStopped):
+        login_mod.login(page, cfg)
+    assert page.opens == 0
+
+
+def test_the_wrapper_reads_the_stop_from_the_fail_line(cfg: _Cfg) -> None:
+    with pytest.raises(LoginStopped) as stopped:
+        login_mod.login(_Webmail(PASSWORD), cfg)
+    line = f"FAIL: {stopped.value}"
+    assert mail_wrapper_read.login_stop(line) == {"kind": "password", "since": stopped.value.since}
+    signature = mail_wrapper_read.classify_stderr(line)
+    assert mailon_failure.classify_exit_two(signature, slow_page_seen=True)[0] == "auth_error"
+    assert mail_wrapper_read.login_stop("FAIL: x snippet='login stopped: kind=a since=1'") is None
+
+
+# --------------------------------------------------- the collection's session
+
+
+class _Scraper:
+    all_folders = False
+
+    def __init__(self, alive: bool = True) -> None:
+        self.alive = alive
+
+    def resolve_inbox_folder_uid(self) -> str:
+        return "1"
+
+    def fetch_list_page(self, _page: int) -> dict:
+        return {"result": self.alive}
+
+
+class _Session(_Webmail):
+    """A webmail whose cookie is good while ``valid``."""
+
+    def __init__(self, *answers: dict, valid: bool = True) -> None:
+        super().__init__(*answers)
+        self.valid = valid
+
+    def open(self, url: str) -> None:
+        super().open(url)
+        if self.cookies and self.valid:
+            self.url = MAIL
+
+    def load_state(self, path: Path) -> None:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        self.cookies = json.loads(path.read_text())["cookies"]
+
+    def save_state(self, path: Path) -> None:
+        path.write_text(json.dumps({"cookies": [{"name": "s", "value": "v", "domain": "mailon.kr"},
+                                                {"name": "ad", "value": "v", "domain": "other.example"}]}))
+
+    def clear_cookies(self) -> None:
+        self.cookies = []
+
+
+def _collect_once(cfg: _Cfg, page: _Session, *, alive: bool = True) -> int:
+    session_store.save(page, cfg, mailon_main._enter_mailbox(page, cfg, _Scraper(alive)))
+    return page.submits
+
+
+def test_the_next_collection_reuses_the_session(cfg: _Cfg) -> None:
+    assert _collect_once(cfg, _Session(OK)) == 1
+    path = cfg.data_dir / session_store.SESSION_NAME
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and "other.example" not in path.read_text()
+    assert _collect_once(cfg, _Session()) == 0
+
+
+def test_an_expired_or_mute_session_costs_exactly_one_login(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    assert _collect_once(cfg, _Session(OK, valid=False)) == 1
+    assert _collect_once(cfg, _Session(OK), alive=False) == 1
+
+
+def test_a_collection_that_fails_leaves_no_session_behind(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    mailon_main._enter_mailbox(_Session(), cfg, _Scraper())  # and then crashes before the save
+    assert session_store.restore(_Session(), cfg) is None
+
+
+def test_the_session_ends_with_its_age_the_settings_or_the_knob(cfg: _Cfg, monkeypatch) -> None:
+    _collect_once(cfg, _Session(OK))
+    assert _collect_once(replace(cfg, mailon_pw="changed"), _Session(OK)) == 1
+    real = session_store.time.time
+    monkeypatch.setattr(session_store.time, "time", lambda: real() + session_store.MAX_AGE_S + 1)
+    assert _collect_once(replace(cfg, mailon_pw="changed"), _Session(OK)) == 1
+    monkeypatch.setenv("MAILON_SESSION_MAX_AGE_S", "0")
+    assert _collect_once(replace(cfg, mailon_pw="changed"), _Session(OK)) == 1
+    assert not (cfg.data_dir / session_store.SESSION_NAME).exists()
+
+
+def test_a_stopped_account_is_not_collected_through_an_old_session(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    with pytest.raises(LoginStopped):
+        login_mod.login(_Webmail(PASSWORD), cfg)  # a send that was refused
+    page = _Session()
+    with pytest.raises(LoginStopped):
+        _collect_once(cfg, page)
+    assert page.opens == 0

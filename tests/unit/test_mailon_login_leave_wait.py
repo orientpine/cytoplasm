@@ -97,7 +97,8 @@ class _SlowLeaveBrowser:
 
 
 @pytest.fixture(autouse=True)
-def _deterministic_login_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _deterministic_login_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_FakeConfig, "data_dir", tmp_path, raising=False)
     _CLOCK["now"] = 0.0
     monkeypatch.delenv("MAILON_LOGIN_LEAVE_S", raising=False)
     monkeypatch.setattr(login_mod, "generate_code", lambda _secret: "123456")

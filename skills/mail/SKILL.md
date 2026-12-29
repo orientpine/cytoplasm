@@ -1,7 +1,7 @@
 ---
 name: mail
 description: "메일을 읽거나 찾거나 회신·작성·전달·발송하라고 할 때 사용. 기관메일(mailon.kr) 스킬. 메일 작성·발송 지시에서 수신자가 이메일 주소가 아니라 사람 이름이면(예: '홍길동 박사님께 메일') 반드시 먼저 resolve로 이름→이메일 해석(기관 웹메일 자동완성 기반, READ-ONLY) — 메일함 검색만으로 포기하거나 주소를 추측·유추하는 것은 금지. 읽기: list/get/classify/status/resolve 래퍼(W4-1, 저장본 조회는 읽기 전용, 수집 시 읽음 표시 복원은 선택). 파이프라인(W4-2): 수신메일 중요도·업무 분류(계정 모델 체인)→다이제스트(08:00 KST)→소유자 지시 기반 회신 초안(Codex OAuth)→현재 승인 표면의 소유자 게이트→mailon 발송→approvals.jsonl. 새 메일 작성(compose)도 동일 watch·해시 바인딩 게이트를 경유한다. 발송은 반드시 승인 게이트 경유 — 직접 send 금지. 회신은 승인 메시지 한 건에 전문과 sha256을 함께 표시한다. 승인 표면은 `approval_surface.py` 정책과 draft의 저장된 바인딩으로 결정되며, 폐지 표면의 미결정 초안은 승인 없이 만료된다. 회신·후속메일은 메일 클라이언트의 회신처럼 원문(헤더+본문)을 발송 본문 하단에 인용한다(draft 기본, --reply-all 로 전체회신, compose --in-reply-to <uid> 로 후속메일). 전달(FW·포워드·'Gmail로 보내줘')은 compose --forward <uid>(기관메일) / --forward-gmail <message-id>(Gmail) — 원문 인용 + 원 첨부 바이트 그대로, 같은 승인 카드."
-version: 1.25.6
+version: 1.26.0
 author: autophagy-agents
 license: Apache-2.0
 platforms: [linux]
@@ -123,8 +123,8 @@ mode 머신러리 설명("2회 실패→no-go", "둘 다 없으면 no-go 폴백"
 |---:|---|---|---:|
 | 0 | 성공 | 정상 payload | 0 |
 | 1 | 설정 오류(env 누락) | `config_error` + 안내 | 1 |
-| 2 | 로그인 오류(stderr 시그니처 `login_error`/`login_dom_ipt_id`) | `auth_error` + **재인증 안내** | 2 |
-| 2 | 브라우저·페이지 오류(`browser_error`/`timeout`/`inbox_folder_uid_selector`/`cdp_timeout`/`browser_daemon_busy`/`operation_timeout`/`login_form_not_ready`/`command_timeout`/`page_script_error`/`retry_deadline`, 그리고 위 이름이 안 잡은 agent-browser 자신의 오류 줄 `agent_browser_error`(`stderr=✗ …`, 예: `Navigation failed: net::ERR_TIMED_OUT`)) | `browser_error` + 브라우저 점검 안내(재인증·비밀번호 경로 금지) | 2 |
+| 2 | 로그인 오류(stderr 시그니처 `login_stopped`/`login_error`/`login_dom_ipt_id`). `login_stopped` 면 `login_stop.kind`·`since` 를 함께 싣는다(아래 §1b) | `auth_error` + **재인증 안내** | 2 |
+| 2 | 브라우저·페이지 오류(`login_unanswered`(로그인 서버가 답을 못 함)/`browser_error`/`timeout`/`inbox_folder_uid_selector`/`cdp_timeout`/`browser_daemon_busy`/`operation_timeout`/`login_form_not_ready`/`command_timeout`/`page_script_error`/`retry_deadline`, 그리고 위 이름이 안 잡은 agent-browser 자신의 오류 줄 `agent_browser_error`(`stderr=✗ …`, 예: `Navigation failed: net::ERR_TIMED_OUT`)) | `browser_error` + 브라우저 점검 안내(재인증·비밀번호 경로 금지) | 2 |
 | 2 | 가릴 시그니처 없음(`login_not_left` 포함). 단 `list --sync` 가 그 실행에서 느린 페이지를 본 뒤(`slow_page_seen`)라면 `login_not_left` 밖은 `browser_error` | `auth_or_browser_error` + **둘 중 하나로 단정하지 않는** 안내 | 2 |
 | 3 | sync 구조 실패 | state.db 로컬 폴백(가능 시 exit 0 + 폴백 표기, 불가 시 3). `sync.failure_signature` 는 exit 2 와 같은 분류로 읽어 `mail-sync-watch` 가 브라우저 쪽(받은메일함 folderUid 못 찾음·느린 페이지 재시도 시간 초과 등)이면 `error_code=browser_error` 를 싣는다(느린 사이트 한 시간 유예) | 0/3 |
 | 10/11 | Windows 런처 사전점검(리눅스 미발생) | `environment_error` | 6 |
@@ -159,7 +159,9 @@ python3 /srv/autophagy-skills/live/mail/scripts/triage_cli.py get <uid> --body
 - 승인된 초안의 실제 메일 발송.
 
 ### 1b. 10분마다 수집 (매일 07:00~24:00 KST)
-cron `mail-sync-watch`(`*/10 7-23 * * *`, no_agent, 2026-10-19 — 형 "매 분마다 갱신" 요청에 리드가 10분으로 정함: 한 번에 중앙값 61초·매번 새 로그인이라 1분은 하루 1,440번 로그인)가 `mail_wrapper.py list --sync --limit 50` 을 실행해 새 기관메일을 `state.db` 에 저장한다(발송 없음, 읽음 표시 복원은 선택). 릴리스 스위치 `mail-user-folders`(기본 꺼짐, 노드 표식 `~/.hermes/mail-user-folders.mode`)가 켜지면 `--user-folders`를 붙여 웹메일 규칙으로 바로 사용자 폴더에 들어간 최근 7일 메일도 수집하고, 다이제스트·분류도 그 메일을 받은편지함 메일처럼 읽는다(꺼져 있으면 지금 그대로 받은편지함만). 유돌 게이트 `mail-sync --all-folders [--since-days 1~31]`은 같은 범위·제외 규칙으로 지금 한 번 수집한다([소개](../../docs/기능소개/기관메일-사용자-폴더-수집.md)). 수집은 한 번에 하나만 돈다(`~/.local/state/autophagy/mail-sync.lock`, 바쁘면 그 틱은 건너뜀). 실패한 틱은 다음 틱이 다시 시도한다. 수집이 3회 연속 실패하거나(`MAIL_SYNC_ALERT_AFTER`) 성공했는데 **평일 09~20시 틱에서** 새 메일 0건이 36회(약 6시간) 이어지면(`MAIL_SYNC_QUIET_AFTER`, 저녁·주말·공휴일·회사 휴무일(`~/.config/autophagy/days-off.txt`) 틱은 세지 않음) 한 번 알리고, 회복 시 한 번 더 알린다. 형이 "메일 왔어?"처럼 지금 확인을 원하면 유돌이 게이트 `mail-sync`(형 메시지 근거 필수, 돌고 있는 수집이 있으면 기다림)로 한 번 수집한 뒤 `mail-list` 로 읽는다. 사용자가 "메일이 안 들어온다"고 하면 이 알림 상태(`~/.hermes/watch-failure/mail-sync-watch.json`)와 `mail_wrapper.py status` 의 마지막 run 을 먼저 본다. 상세: [소개](../../docs/기능소개/기관메일-10분-수집과-지금-수집.md)
+cron `mail-sync-watch`(`*/10 7-23 * * *`, no_agent, 2026-10-19 — 형 "매 분마다 갱신" 요청에 리드가 10분으로 정함: 한 번에 중앙값 61초·그때는 매번 새 로그인이라 1분은 하루 1,440번 로그인)가 `mail_wrapper.py list --sync --limit 50` 을 실행해 새 기관메일을 `state.db` 에 저장한다(발송 없음, 읽음 표시 복원은 선택). 릴리스 스위치 `mail-user-folders`(기본 꺼짐, 노드 표식 `~/.hermes/mail-user-folders.mode`)가 켜지면 `--user-folders`를 붙여 웹메일 규칙으로 바로 사용자 폴더에 들어간 최근 7일 메일도 수집하고, 다이제스트·분류도 그 메일을 받은편지함 메일처럼 읽는다(꺼져 있으면 지금 그대로 받은편지함만). 유돌 게이트 `mail-sync --all-folders [--since-days 1~31]`은 같은 범위·제외 규칙으로 지금 한 번 수집한다([소개](../../docs/기능소개/기관메일-사용자-폴더-수집.md)). 수집은 한 번에 하나만 돈다(`~/.local/state/autophagy/mail-sync.lock`, 바쁘면 그 틱은 건너뜀). 실패한 틱은 다음 틱이 다시 시도한다. 수집이 3회 연속 실패하거나(`MAIL_SYNC_ALERT_AFTER`) 성공했는데 **평일 09~20시 틱에서** 새 메일 0건이 36회(약 6시간) 이어지면(`MAIL_SYNC_QUIET_AFTER`, 저녁·주말·공휴일·회사 휴무일(`~/.config/autophagy/days-off.txt`) 틱은 세지 않음) 한 번 알리고, 회복 시 한 번 더 알린다. 형이 "메일 왔어?"처럼 지금 확인을 원하면 유돌이 게이트 `mail-sync`(형 메시지 근거 필수, 돌고 있는 수집이 있으면 기다림)로 한 번 수집한 뒤 `mail-list` 로 읽는다. 사용자가 "메일이 안 들어온다"고 하면 이 알림 상태(`~/.hermes/watch-failure/mail-sync-watch.json`)와 `mail_wrapper.py status` 의 마지막 run 을 먼저 본다. 상세: [소개](../../docs/기능소개/기관메일-10분-수집과-지금-수집.md)
+
+**로그인이 거절되면 멈춘다 (2026-12-29)**: 웹메일이 비밀번호·OTP·잠김으로 거절하면 mailon 은 수집·발송·이름 찾기 어디서도 더 로그인하지 않고, 수집 틱이 형에게 한 번만 알린다(OTP 만 다음 번호로 한 번 더). 풀리는 길은 둘이다: 수집 계정 `~/.env.secrets` 의 값이 바뀌면 다음 틱이 저절로, 바꾼 것 없이 형이 "메일 다시 받아"라고 하면 `python3 /srv/autophagy-skills/live/mail/scripts/mail_wrapper.py login-release` 를 한 번. **형 말 없이 풀지 않는다**(몇 번 더 틀리면 계정이 잠긴다). 망·서버 고장은 멈추지 않고 10·20·40·80·120분으로 늘려 묻고, 한 번 되면 10분으로 돌아온다. 잘 되는 동안 수집은 앞 수집의 로그인을 이어 쓴다. 소개: `docs/기능소개/기관메일-로그인-거절-멈춤.md`.
 
 ### 1c. 다이제스트 실패 → 수리 티켓 (매일 09:10 KST, 사용자 타이머)
 `mail-triage-repair-daily`(`40 9,13,19 * * *` — 다이제스트마다 40분 뒤, no_agent, `runner=systemd`)가 `mail_digest_repair_watch.py` 를 돌린다. 지난번 이후의 분류 실패(`classification_failed`)·`(요약 실패)`·`DIGEST-FAIL stage=… code=…`·트리아지 워처 실패를 종류마다 수리 티켓 하나로 올린다(`repair_cli.py manual`, 메일 제목·주소·본문 비노출, 자동 수리 없음). 같은 종류의 재발은 같은 카드의 재발로 센다. 실패하면 `MAIL-DIGEST-REPAIR-FAIL` 줄에 `repair_cli` 가 가려 남긴 이유(예: 수리 기록을 읽지 못함)를 함께 싣는다. 2026-10-02 노드에 손으로 넣은 에이전트 모드 잡을 대신하며, 그 Hermes 잡은 지우지 않고 일시정지된다. 상세: [소개](../../docs/기능소개/정기-작업-사용자-타이머-이전.md)
@@ -408,14 +410,15 @@ MailOn 첨부파일은 Google Drive `<산출물 루트>/메일 첨부파일/<연
    (`mailon_send` 룰)가 fail-closed로 차단한다.
 2. **공유 모델 체인**: 내용에 따른 별도 모델 제한 없이 계정 설정의 주 모델과 폴백을 따른다.
 3. **비밀·공개 누출 검사**: 자격증명과 실제 메일 원문은 로그·공개 저장소에 쓰지 않는다.
-4. **읽기 전용 래퍼 유지**: `mail_wrapper.py`의 mailon 호출 표면은 sync/status/resolve
-   뿐이며 그 외 mailon 명령은 코드로 거부한다(send는 triage 게이트의 동결 argv 전용).
-   래퍼 공개 서브커맨드는 list/get/classify/status/resolve다.
+4. **읽기 전용 래퍼 유지**: `mail_wrapper.py`의 mailon 호출 표면은 sync/status/resolve 와
+   로컬 멈춤만 푸는 login-release 뿐이며 그 외 mailon 명령은 코드로 거부한다(send는 triage 게이트의 동결 argv 전용).
+   래퍼 공개 서브커맨드는 list/get/search/classify/status/resolve/login-release다.
 5. 인증 실패(exit 2) 시 자동 무한 재시도 금지 — 재인증 안내를 따르고 반복
    실패는 cha에게 보고. 연속 발송 실패 2회는 mail-mode 재판정(no-go)이다.
    발송 실패를 보고할 때는 초안의 `last_error.cause`(또는 실패 문구의 `cause=`)로
    **어느 확인에서 멈췄는지** 그대로 말한다 — 원인을 추측하지 않는다. 예:
-   `login_failed`=로그인, `mailbox_list_unavailable`=로그인 뒤 메일 목록을 읽지 못해
+   `login_failed`=로그인, `login_stopped`=웹메일이 로그인을 거절해 멈춘 상태(§1b),
+   `login_unanswered`=로그인 서버가 답을 못 함(자동 재시도), `mailbox_list_unavailable`=로그인 뒤 메일 목록을 읽지 못해
    발송 전에 멈춤(메일은 나가지 않음), `send_post_http_error`·`send_post_missing`=발송
    요청 단계, `sent_mail_unconfirmed`=보낸 뒤 보낸메일함에서 확인 못 함(재시도 전에
    보낸메일함 확인). `cause` 가 없으면 옛 기록이다.
@@ -439,8 +442,9 @@ MailOn 첨부파일은 Google Drive `<산출물 루트>/메일 첨부파일/<연
    간격, 최대 6회(`failed_attempts`·`next_attempt_at`)이고 넘으면 `blocked`(`retry_exhausted`)로
    멈춘다 — 그 뒤 다시 보내려면 새로 요청한다. 대기 중인 틱은 `RETRY-WAIT` 을 남긴다.
 6. **브라우저 세션은 요청마다 새로 만든다 (2026-09-07)**: mailon 을 부르는 프로세스는
-   저마다 자기 agent-browser 세션(`<이름>-run-<pid>-<난수>`)을 열어 매번 새로 로그인한다.
-   세션은 프로세스를 넘어 남지 않으므로 "세션 만료" 라는 실패 원인은 존재하지 않는다 —
+   저마다 자기 agent-browser 세션(`<이름>-run-<pid>-<난수>`)을 연다. 발송·resolve 는 매번 새로
+   로그인하고, 한 번에 하나만 도는 수집만 앞 수집의 쿠키를 자기 브라우저에 넣어 쓴다(2026-12-29,
+   죽은 쿠키면 그 자리에서 한 번 로그인). 그래서 "세션 만료" 라는 실패 원인은 여전히 없다 —
    같은 이름을 공유하던 두 발송이 한 탭을 두고 다투다 서로의 로그인 폼을 깨뜨린 것이
    2026-09-07 `auth_error` 사고의 실제 원인이었다. 실제 발송(dry-run 아님)은 런타임
    `data/send.lock` 으로 단일 비행이라 같은 초안이 두 번 나가지 않는다.

@@ -42,9 +42,13 @@ def fetch_timeout_s(size_bytes: int | None) -> float:
     return min(FETCH_MAX_S, max(FETCH_MIN_S, needed))
 
 
+class LoginStopped(archive.SyncError):
+    """MailOn refused this account and logs in no more, so no file can be fetched for now."""
+
+
 def fetch_attachment(uid: str, filename: str, timeout_s: float) -> None:
     """Use MailOn's existing downloader in its credential-aware runtime environment."""
-    from mail_wrapper_read import _cfg, build_subprocess_env
+    from mail_wrapper_read import _cfg, build_subprocess_env, login_stop
 
     cfg = _cfg()
     child_s = max(1, int(timeout_s - FETCH_EXIT_MARGIN_S))
@@ -53,6 +57,8 @@ def fetch_attachment(uid: str, filename: str, timeout_s: float) -> None:
         cwd=cfg["repo"], env=build_subprocess_env(cfg),
         capture_output=True, timeout=timeout_s, check=False,
     )
+    if result.returncode and login_stop(result.stderr.decode("utf-8", "replace")):
+        raise LoginStopped("login_stopped")
     if result.returncode:
         raise archive.SyncError("attachment_fetch_failed")
 
@@ -160,6 +166,13 @@ def recover(state: sqlite3.Connection) -> int:
             state.commit()
             try:
                 fetch_attachment(uid, filename, timeout_s)
+            except LoginStopped:
+                # Nothing was tried: a stop of days must not use up every file's five attempts.
+                state.execute(
+                    "UPDATE download_retries SET attempts=? WHERE attachment_key=?", (attempts - 1, key)
+                )
+                state.commit()
+                break
             except (OSError, subprocess.SubprocessError, archive.SyncError):
                 pass  # The persisted budget and read-back below own recovery.
             if _available(uid, filename):

@@ -40,7 +40,9 @@
 페이지 스크립트가 터진 실패(`stderr=✗ Evaluation error`)도 2026-12-14부터 `command_timeout`·
 `page_script_error` 시그니처로 브라우저 쪽이다. 그날 둘이 `unclassified`로 읽혀 느린 사이트 한 시간
 유예 없이 고장이 열렸다. 로그인 칸을 제출했는데 로그인 페이지를 떠나지 않은 실패(`login did not
-leave`)는 잘못된 OTP 와 멈춘 제출을 가릴 수 없어 그대로 미정이다.
+leave`)는 잘못된 OTP 와 멈춘 제출을 가릴 수 없어 그대로 미정이다. 2026-12-29부터는 로그인 화면이 받은 서버
+답을 읽어, 거절은 `login_stopped`(인증), 서버가 답하지 못한 것은 `login_unanswered`(브라우저 쪽)로 가르고, 답을 읽지
+못한 경우만 이 미정으로 남는다([소개](기관메일-로그인-거절-멈춤.md)).
 
 **느린 페이지 끝에 수집이 터질 때(exit 3).** 느린 페이지 뒤 재시도가 받은메일함 folderUid 를 끝내
 못 찾거나(`could not resolve inbox folderUid`), 재시도가 남은 시간을 다 쓰면(`sync retry deadline

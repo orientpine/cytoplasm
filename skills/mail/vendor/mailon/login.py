@@ -21,14 +21,11 @@ import time
 
 from .browser import AgentBrowser, BrowserError
 from .config import Config, env_seconds
+from .login_guard import LoginError, LoginGuard, LoginUnanswered
 from .totp import generate_code, seconds_until_next_code
 
 
 log = logging.getLogger(__name__)
-
-
-class LoginError(RuntimeError):
-    pass
 
 
 def _find_login_refs(browser: AgentBrowser) -> dict[str, str]:
@@ -265,8 +262,142 @@ def _open_login_page(browser: AgentBrowser, cfg: Config) -> None:
             time.sleep(_OPEN_RETRY_DELAY_SECONDS)
 
 
+# Submit by calling the page's own login() JS function - this bypasses any visual overlay (popups)
+# that might be blocking the click. The page's integratedLogin.js (read 2026-12-29) first asks
+# /rsa.json for a key, then posts to /integrated/login and gets JSON: `result` false is a refusal,
+# where `tf` names the field it blames (0 password, 1 e-mailed code, 2 OTP) and `msg` is the text it
+# flashes. The prefilter's handlers run before the page's own, and keep only these flags, never the
+# message or what was sent.
+_SUBMIT_JS = """(() => {
+  if (typeof login !== 'function') return 'no-login-fn';
+  const seen = window.__mailonLogin = {key: null, sent: false, answer: null};
+  if (typeof $ === 'function' && $.ajaxPrefilter) $.ajaxPrefilter((options, _original, xhr) => {
+    const path = String(options.url).split('?')[0];
+    if (path.endsWith('/rsa.json')) {
+      seen.key = 'asked';
+      xhr.done(() => { seen.key = 'ok'; }).fail(() => { seen.key = 'failed'; });
+    } else if (path.endsWith('/integrated/login')) {
+      seen.sent = true;
+      xhr.done((data) => {
+        const d = data || {};
+        seen.answer = {status: 200, ok: !!d.result, field: String(d.tf), email: !!d.auth_email,
+                       locked: /locked|\uc7a0\uae08|\uc7a0\uacbc|\uc7a0\uae40/i.test(String(d.msg))};
+      }).fail((failed) => { seen.answer = {status: failed.status, failed: true}; });
+    }
+  });
+  login();
+  return 'ok';
+})()"""
+_ANSWER_JS = "JSON.stringify(window.__mailonLogin || null)"
+
+_REFUSED_FIELD = {"0": "password", "1": "email_code", "2": "otp"}
+#: Where the page goes instead of the mailbox when the password has expired.
+_CHANGE_PASSWORD_PATH = "/changePassword"
+
+
+def _read_answer(browser: AgentBrowser) -> dict:
+    """What the page has heard from its server so far; {} when it cannot say (it may be leaving)."""
+    try:
+        seen = browser.eval_json(_ANSWER_JS)
+    except BrowserError as error:
+        log.debug("login answer not readable yet: %s", error)
+        return {}
+    return seen if isinstance(seen, dict) else {}
+
+
+def _refusal(seen: dict) -> str | None:
+    """The kind of refusal in the server's answer, or None when it did not refuse."""
+    answer = seen.get("answer")
+    if not answer or answer.get("failed") or answer.get("ok"):
+        return None
+    if answer.get("locked"):
+        return "locked"
+    if answer.get("email"):
+        return "email_code"
+    return _REFUSED_FIELD.get(answer.get("field"), "refused")
+
+
+def _server_failure(seen: dict) -> str | None:
+    """Why the server never judged the credentials, or None when that is not what happened."""
+    answer = seen.get("answer")
+    if answer:
+        status = answer.get("status")
+        if answer.get("failed") and (not status or status >= 500):
+            return f"the login request failed (HTTP {status or 'none'})"
+        return "accepted, but the mailbox did not open" if answer.get("ok") else None
+    if seen.get("sent"):
+        return "no answer to the login request"
+    if seen.get("key") == "failed":
+        return "the login key request failed"
+    return "no answer to the login key request" if seen.get("key") == "asked" else None
+
+
+def _submit(browser: AgentBrowser) -> str | None:
+    """Submit the filled form once. None = logged in, a string = the kind of refusal.
+
+    Raises LoginUnanswered when the server never judged the credentials, and a plain LoginError
+    when the page left no answer this code can read.
+    """
+    log.info("submitting login form")
+    # agent-browser prints eval results JSON-quoted ('"ok"'), so unwrap before comparing.
+    submitted = browser.eval_js(_SUBMIT_JS).strip().strip('"')
+    if submitted == "no-login-fn":
+        raise LoginUnanswered(
+            "login form was never submitted: the page exposes no login() function "
+            "(eval returned 'no-login-fn'); refusing to spend the navigation "
+            "budget on a navigation that cannot happen"
+        )
+    if submitted != "ok":
+        # An unrecognised shape is not evidence of failure: fall through to the URL
+        # poll below rather than block a login that may well have gone through.
+        log.warning("login submit returned %r; falling back to the URL wait", submitted)
+
+    # Wait for navigation away from the login page (_LOGIN_LEAVE_SECONDS, node knob
+    # MAILON_LOGIN_LEAVE_S), or for the server's own no.
+    #
+    # This used to wait on the glob ``**/mail**`` and validate the URL only
+    # inside the ``except`` branch.  That glob matches the *host* — mailon.kr
+    # itself contains "mail" — so the wait returned immediately (32ms measured)
+    # and the except branch never ran.  A rejected login was therefore logged as
+    # "login succeeded", and the real failure surfaced much later as a
+    # BrowserError from the next page interaction.  Poll the *path* instead and
+    # validate on every way out of the wait.
+    deadline = time.monotonic() + env_seconds("MAILON_LOGIN_LEAVE_S", _LOGIN_LEAVE_SECONDS)
+    url = browser.current_url()
+    seen: dict = {}
+    while _on_login_page(url) and time.monotonic() < deadline:
+        seen = _read_answer(browser) or seen
+        if _refusal(seen):
+            return _refusal(seen)
+        if (seen.get("answer") or {}).get("failed") or seen.get("key") == "failed":
+            break  # the request is over; nothing will leave the page any more
+        browser.wait_ms(500)
+        url = browser.current_url()
+
+    if not _on_login_page(url):
+        if _CHANGE_PASSWORD_PATH in url:
+            return "password_expired"
+        log.info("login succeeded; url=%s", url)
+        return None
+    failure = _server_failure(seen)
+    if failure:
+        raise LoginUnanswered(f"login got no verdict from the webmail server: {failure}")
+    try:
+        body = browser.eval_json("document.body.innerText.substring(0, 500)")
+    except Exception:
+        body = ""
+    raise LoginError(
+        f"login did not leave {_LOGIN_PATH}. url={url} "
+        f"snippet={str(body)[:200]!r}"
+    )
+
+
 def login(browser: AgentBrowser, cfg: Config) -> None:
     """Perform a fresh login. Raises LoginError on failure.
+
+    A refusal stops every later login of this account (``login_guard``) and raises LoginStopped,
+    as does any call while that stop stands, before anything is opened. A refused OTP gets the
+    next code once.
 
     Strategy:
       1. Navigate to login URL and wait until the login fields exist
@@ -277,6 +408,40 @@ def login(browser: AgentBrowser, cfg: Config) -> None:
       5. Submit
       6. Wait for URL change away from /integrated/login
     """
+    guard = LoginGuard(cfg)
+    guard.check()
+    _open_form(browser, cfg)
+    with guard.exclusive():
+        guard.check()  # another command may have been refused while this one opened the page
+        _fill_credentials(browser, cfg)
+        try:
+            refused = _submit_once(browser, guard)
+            if refused == "otp" and guard.otp_retry_left():
+                log.warning("the OTP was refused; trying the next code once")
+                time.sleep(seconds_until_next_code() + 1)
+                _open_form(browser, cfg)
+                _fill_credentials(browser, cfg)
+                refused = _submit_once(browser, guard)
+        except BrowserError as error:
+            # The form may already have been sent: whatever failed here, a retry would submit the
+            # credentials again, and a rejected password must never be tried twice.
+            error.credentials_submitted = True
+            raise
+        if refused:
+            raise guard.stop(refused)
+        guard.accepted()
+
+
+def _submit_once(browser: AgentBrowser, guard: LoginGuard) -> str | None:
+    guard.submitting()
+    try:
+        return _submit(browser)
+    except LoginUnanswered:
+        guard.not_judged()
+        raise
+
+
+def _open_form(browser: AgentBrowser, cfg: Config) -> None:
     _open_login_page(browser, cfg)
     log.info("opened; waiting for the login fields")
     try:
@@ -290,64 +455,6 @@ def login(browser: AgentBrowser, cfg: Config) -> None:
     log.info("dismissing popups")
     _dismiss_popups(browser)
     log.info("popups dismissed; locating fields")
-
-    _fill_credentials(browser, cfg)
-
-    try:
-        # Submit by calling the page's own login() JS function - this bypasses
-        # any visual overlay (popups) that might be blocking the click.
-        log.info("submitting login form")
-        # agent-browser prints eval results JSON-quoted ('"ok"'), so unwrap before comparing.
-        submitted = browser.eval_js(
-            "typeof login === 'function' ? (login(), 'ok') : 'no-login-fn'"
-        ).strip().strip('"')
-        if submitted == "no-login-fn":
-            raise LoginError(
-                "login form was never submitted: the page exposes no login() function "
-                "(eval returned 'no-login-fn'); refusing to spend the navigation "
-                "budget on a navigation that cannot happen"
-            )
-        if submitted != "ok":
-            # An unrecognised shape is not evidence of failure: fall through to the URL
-            # poll below rather than block a login that may well have gone through.
-            log.warning("login submit returned %r; falling back to the URL wait", submitted)
-
-        # Wait for navigation away from the login page (_LOGIN_LEAVE_SECONDS, node knob
-        # MAILON_LOGIN_LEAVE_S).
-        #
-        # This used to wait on the glob ``**/mail**`` and validate the URL only
-        # inside the ``except`` branch.  That glob matches the *host* — mailon.kr
-        # itself contains "mail" — so the wait returned immediately (32ms measured)
-        # and the except branch never ran.  A rejected login was therefore logged as
-        # "login succeeded", and the real failure surfaced much later as a
-        # BrowserError from the next page interaction, which exit code 2 folds into
-        # "auth_or_browser_error".  Poll the *path* instead and validate on every
-        # way out of the wait, so a rejected credential fails here as LoginError.
-        deadline = time.monotonic() + env_seconds("MAILON_LOGIN_LEAVE_S", _LOGIN_LEAVE_SECONDS)
-        url = browser.current_url()
-        while _on_login_page(url) and time.monotonic() < deadline:
-            browser.wait_ms(500)
-            url = browser.current_url()
-
-        if _on_login_page(url):
-            # Still sitting on the login form -> credential / OTP rejection.
-            try:
-                body = browser.eval_json(
-                    "document.body.innerText.substring(0, 500)"
-                )
-            except Exception:
-                body = ""
-            raise LoginError(
-                f"login did not leave {_LOGIN_PATH}. url={url} "
-                f"snippet={str(body)[:200]!r}"
-            )
-    except BrowserError as error:
-        # The form may already have been sent: whatever failed here, a retry would submit the
-        # credentials again, and a rejected password must never be tried twice.
-        error.credentials_submitted = True
-        raise
-
-    log.info("login succeeded; url=%s", url)
 
 
 def _dismiss_popups(browser: AgentBrowser) -> None:

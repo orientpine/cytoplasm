@@ -7,8 +7,9 @@ WRAPPER_VERSION = "mail-wrapper-v1"
 # Cached from docs/guide/기관메일-인터페이스.md (W0-7a/b/c).
 MAILON_INTERFACE = {
     "module": "mailon.main",
-    "commands": ("totp", "login", "probe", "sync", "status", "send", "resolve"),
-    "read_only_commands": ("status", "sync", "resolve"),
+    "commands": ("totp", "login", "login-release", "probe", "sync", "status", "send", "resolve"),
+    # login-release only clears mailon's own local stop; it never reaches the mailbox.
+    "read_only_commands": ("status", "sync", "resolve", "login-release"),
     "json_capable_commands": ("send", "resolve"),
     "exit_codes": {
         0: "ok",
@@ -48,7 +49,12 @@ MAILON_INTERFACE = {
         "send_unverified",
         "validation_error",
     ),    "failure_signatures": {
-        # Checked in this order, first match wins. agent-browser's own error for a page too busy
+        # Checked in this order, first match wins. login_guard.LoginStopped: the webmail refused the
+        # account (password, OTP, lock), now or earlier, and mailon logs in no more. LoginUnanswered:
+        # its server failed before judging anything.
+        "login_stopped": "login stopped: kind=",
+        "login_unanswered": "login got no verdict from the webmail server",
+        # agent-browser's own error for a page too busy
         # to answer comes first (2026-11-30 on): its fixed 30 s CDP limit on an eval, its 30 s
         # socket read giving up on an open, its 25 s action limit. mailon's FAIL line names no
         # exception class, so these read `unclassified` before (follow-up 2026-10-24), and a
@@ -77,9 +83,9 @@ MAILON_INTERFACE = {
         "login_dom_ipt_id": "ipt-id",
         "timeout": "Timeout",
         "login_error": "LoginError",
-        # login.py: the submitted form never left the login page. A rejected code or a locked
-        # account looks the same (the page's own text follows in `snippet=`, stripped before
-        # matching), so it stays undecided and a slow page earlier in the run never turns it into
+        # login.py: the submitted form never left the login page and the page's own request said
+        # nothing readable (the page's text follows in `snippet=`, stripped before matching). It
+        # may still be a refusal, so it stays undecided and a slow page earlier in the run never turns it into
         # one (classify_exit_two).
         "login_not_left": "login did not leave",
         "browser_error": "BrowserError",
@@ -131,9 +137,12 @@ REAUTH_GUIDANCE = (
     "① ~agent/.env.secrets의 MAILON_ID/MAILON_PW/MAILON_TOTP_SECRET 존재·길이 확인 "
     "② 잔여 브라우저를 원인으로 보지 말 것 — 2026-09-07 부터 실행마다 세션이 달라 "
     "다음 실행이 남은 브라우저를 물려받지 않는다(실제 원인은 동시 실행의 세션 공유였다) "
-    "③ 수동 검증: cd ~/.hermes/mailon-runtime/current && set -a; . ~/.env.secrets; set +a; "
+    "③ 수동 검증은 한 번만: cd ~/.hermes/mailon-runtime/current && set -a; . ~/.env.secrets; set +a; "
     ".venv/bin/python -m mailon.main login "
-    "④ 반복 실패 시 자동 재시도 금지 — cha 에스컬레이션 및 mail-mode 재판정(W4-2 규칙)."
+    "④ failure_signature=login_stopped 면 웹메일이 로그인을 거절해 멈춘 것이다(login_stop.kind 가 까닭). "
+    "설정(아이디·비밀번호·OTP)이 바뀌면 다음 실행이 저절로 다시 로그인하고, 바꾼 것 없이 풀 때만 "
+    "사람이 mail_wrapper.py login-release 를 한 번 실행한다. "
+    "⑤ 자동 재시도·시험 로그인 반복 금지 — 몇 번 더 틀리면 계정이 잠긴다."
 )
 CONFIG_GUIDANCE = (
     "mailon 설정 오류(exit 1): ~agent/.env.secrets에 MAILON_ID/MAILON_PW/"
@@ -150,7 +159,7 @@ MAILON_ENV_ALLOWLIST = (
     "MAILON_LOGIN_URL", "HEADLESS", "MAX_MAILS_PER_RUN", "MAILON_KEEP_UNREAD",
     # Sync waits a node may tune without a code change (seconds; see mailon.main.cmd_sync).
     "MAILON_INBOX_WAIT_S", "MAILON_SYNC_RETRY_PAUSE_S", "MAILON_SYNC_RETRY_WITHIN_S",
-    "MAILON_SYNC_RETRY_DEADLINE_S", "MAILON_LOGIN_LEAVE_S",
+    "MAILON_SYNC_RETRY_DEADLINE_S", "MAILON_LOGIN_LEAVE_S", "MAILON_SESSION_MAX_AGE_S",
 )
 SYSTEM_ENV_KEEP = (
     "HOME", "PATH", "LANG", "LC_ALL", "TZ", "TERM", "USER", "LOGNAME",

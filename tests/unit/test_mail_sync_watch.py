@@ -81,6 +81,7 @@ def _ticks(monkeypatch, capsys, outcomes) -> list[str]:
     _script(monkeypatch, outcomes)
     printed = []
     for rc, payload in outcomes:
+        watch._state_path("retry.json").unlink(missing_ok=True)  # as if the wait after a failure were over
         success = rc == 0 and json.loads(payload).get("sync", {}).get("exit_code") == 0
         assert watch.main() == (0 if success else 1)
         printed.append(capsys.readouterr().out.strip())
@@ -279,3 +280,91 @@ def test_unrecordable_failure_keeps_exit_one(monkeypatch, capsys) -> None:
     _script(monkeypatch, [_DNS])
     assert watch.main() == 1
     assert "mail-sync-watch error" in capsys.readouterr().out
+
+
+def _stop(kind: str = "password", since: str = "2026-10-19T01:00:00+00:00") -> tuple[int, str]:
+    return 2, json.dumps({"status": "error", "error_code": "auth_error", "failure_signature": "login_stopped",
+                          "login_stop": {"kind": kind, "since": since}})
+
+
+def _runs(monkeypatch, outcome: tuple[int, str], minutes: range) -> list[int]:
+    """The minutes at which a 10-minute timer really started a collection."""
+    ran: list[int] = []
+    clock = {"minute": 0}
+    monkeypatch.setattr(watch, "_now", lambda: watch.datetime(2026, 10, 19, 8, 0, 3, tzinfo=watch.KST)
+                        + watch.timedelta(minutes=clock["minute"]))
+
+    def fake_run(argv, **_kwargs):
+        ran.append(clock["minute"])
+        return subprocess.CompletedProcess(argv, *outcome, "")
+
+    monkeypatch.setattr(watch.subprocess, "run", fake_run)
+    for clock["minute"] in minutes:
+        watch.main()
+    return ran
+
+
+def test_a_failing_webmail_is_asked_less_and_less_often_then_as_before(monkeypatch, capsys) -> None:
+    # Given / When: a webmail that stays down for nine hours of 10-minute ticks.
+    assert _runs(monkeypatch, _DNS, range(0, 540, 10)) == [0, 10, 30, 70, 150, 270, 390, 510]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.count("CRON-TIMER-SKIP reason=webmail-wait") == 54 - 8
+    # Then: the first collection that works brings every tick back.
+    assert _runs(monkeypatch, _ok(1), range(630, 670, 10)) == [630, 640, 650, 660]
+
+
+def test_a_failure_on_this_side_does_not_wait(monkeypatch) -> None:
+    config = (1, json.dumps({"status": "error", "error_code": "config_error"}))
+    assert _runs(monkeypatch, config, range(0, 40, 10)) == [0, 10, 20, 30]
+
+
+def test_an_on_request_collection_that_works_ends_the_wait(monkeypatch) -> None:
+    _runs(monkeypatch, _DNS, range(0, 40, 10))
+    _script(monkeypatch, [_ok(1)])
+    assert watch.now([]) == 0
+    assert _runs(monkeypatch, _ok(1), range(40, 60, 10)) == [40, 50]
+
+
+@pytest.fixture
+def notices(monkeypatch) -> list[dict]:
+    from automation import owner_notice
+
+    sent: list[dict] = []
+    monkeypatch.setattr(owner_notice, "notify_owner",
+                        lambda text, **kwargs: sent.append({"text": text, **kwargs}) is None)
+    return sent
+
+
+def test_a_refused_login_is_told_to_the_owner_once(monkeypatch, capsys, notices) -> None:
+    _script(monkeypatch, [_stop()] * 3)
+    # The first tick fails (the runner opens its fault), later ones neither count nor speak.
+    assert [watch.main() for _ in range(3)] == [1, 0, 0]
+    out = capsys.readouterr().out.splitlines()
+    assert "error_code=auth_error" in out[0] and out[1:] == ["CRON-TIMER-SKIP reason=login-stopped"] * 2
+    assert len(notices) == 1 and not notices[0].get("fault")
+    # When: it works again, and is refused another day.
+    _script(monkeypatch, [_ok(1), _stop("otp", "2026-10-20T01:00:00+00:00")])
+    assert [watch.main(), watch.main()] == [0, 1] and len(notices) == 2
+
+
+def test_an_undelivered_notice_is_sent_on_the_next_tick(monkeypatch, notices) -> None:
+    from automation import owner_notice
+
+    working = owner_notice.notify_owner
+    monkeypatch.setattr(owner_notice, "notify_owner", lambda *_a, **_k: False)
+    _script(monkeypatch, [_stop()] * 3)
+    assert watch.main() == 1
+    monkeypatch.setattr(owner_notice, "notify_owner", working)
+    assert [watch.main(), watch.main()] == [1, 0] and len(notices) == 1
+
+
+@pytest.mark.parametrize("kind", [*watch._REFUSALS, "some_new_kind"])
+def test_the_notice_reaches_the_owner_channel_whole(monkeypatch, notices, kind: str) -> None:
+    from automation.interop.owner_message import Ref, render
+    from automation.interop.owner_text import split
+
+    _script(monkeypatch, [_stop(kind)])
+    watch.main()
+    posted = render(notices[0]["message"], destination=Ref(scope="channel", space="unknown", channel_id="1"))
+    # A machine word in it would divert the whole notice to the fault inbox (owner_text).
+    assert posted == watch.stop_text(kind) and not split(posted).diagnostics

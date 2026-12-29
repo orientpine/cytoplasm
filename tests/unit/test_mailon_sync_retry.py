@@ -253,12 +253,12 @@ class _SubmittingBrowser:
         raise BrowserError(str(CDP_TIMEOUT), command="get")
 
 
-def test_login_marks_a_failure_after_the_submit(monkeypatch) -> None:
+def test_login_marks_a_failure_after_the_submit(tmp_path, monkeypatch) -> None:
     # Given: a login whose form went out before the page timed out.
     monkeypatch.setattr(login_mod, "seconds_until_next_code", lambda: 25)
     monkeypatch.setattr(login_mod, "generate_code", lambda _secret: "000000")
     cfg = SimpleNamespace(login_url="https://webmail.example.invalid/", mailon_id="qa",
-                          mailon_pw="qa", totp_secret="qa")
+                          mailon_pw="qa", totp_secret="qa", data_dir=tmp_path)
 
     # When
     with pytest.raises(BrowserError) as raised:
