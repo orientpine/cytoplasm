@@ -13,9 +13,9 @@ ones:
   Discord connection (``automation/interop/digest_reaction_listener.py``) and runs
   ``triage_cli digest-react --message-id`` → ``run_card`` for that one card (2026-10-17,
   owner: "이모지 달면 반응이 너무 느려 즉각적으로 반응할 수 있겠죠");
-- as the safety net: the ``mail-triage-watch`` tick (``triage_cli watch``, every 2 min)
-  calls ``run_tick`` over every recent card, so a press the gateway missed (restart,
-  disconnect) is still acted on.
+- without the gateway, and for a press it missed (restart, disconnect): the
+  ``mail-digest-reactions`` timer reads the digest threads every 20 seconds
+  (``digest_reaction_scan``), a hundred messages at a time.
 
 Each mail gets its own thread (owner 2026-11-16: "다이제스트에서 전문 확인 및 초안 작성 누르면
 별도 스레드로 진행되게 해"): the first 📄 or ✍️ on a mail opens that mail's thread
@@ -31,7 +31,7 @@ What each emoji does:
 - ✍️ runs the existing owner-instruction draft path (``triage_cli.cmd_draft``), which
   writes the draft and posts the standard mail approval card; the thread gets a
   preview and the card link. Nothing is sent here — sending stays the owner's ✅ on
-  that approval card, read by the same watch tick's approval loop. Writing takes a
+  that approval card, read by the ``mail-triage-watch`` tick. Writing takes a
   model call, so a one-line "writing…" reply goes up first, on the first attempt only.
 
 Each (card, action) runs at most once: a row in ``digest_actions`` is claimed before
@@ -39,7 +39,7 @@ the work and marked done after it (state after success). A failure before anythi
 reached the thread is retried on later ticks up to ``MAX_ATTEMPTS``; a body post that
 failed after some parts were already posted is not retried, so the owner never sees
 the same text twice. The claim is one SQLite ``BEGIN IMMEDIATE``, so the event path and
-the tick racing on the same press still run it once. When the last allowed attempt
+the scan racing on the same press still run it once. When the last allowed attempt
 fails, the thread is told so instead of going quiet.
 """
 from __future__ import annotations
@@ -100,23 +100,17 @@ def _same_emoji(left: str, right: str) -> bool:
     return left.replace("\ufe0f", "") == right.replace("\ufe0f", "")
 
 
-def _owner_reactions(card: dict, owner: str) -> list[str]:
+def _owner_reactions(card: dict, message: dict, owner: str, *, skip: frozenset[str] = frozenset()) -> list[str]:
     """Actions the owner (non-bot) has reacted with on this card, in ``EMOJIS`` order.
 
-    One message read first: a reaction whose count is only the bot's own cannot hold
-    the owner's, so the per-emoji user list is read only when someone else reacted.
+    A reaction whose count is only the bot's own cannot hold the owner's, so the per-emoji
+    user list is read only when someone else reacted, and never for an action in ``skip``.
     """
-    try:
-        message = triage_confirm._api(  # noqa: SLF001 — shared rate-limited Discord client
-            "GET", f"/channels/{card['channel_id']}/messages/{card['message_id']}",
-        )
-    except HTTPError as error:
-        if error.code == 404:  # the card was deleted — nothing to act on
-            return []
-        raise
-    reactions = message.get("reactions") if isinstance(message, dict) else None
+    reactions = message.get("reactions")
     actions: list[str] = []
     for emoji in EMOJIS:
+        if ACTION_BY_EMOJI[emoji] in skip:
+            continue
         for reaction in reactions or []:
             name = str((reaction.get("emoji") or {}).get("name") or "")
             if not _same_emoji(name, emoji):
@@ -196,7 +190,7 @@ def _mail_thread(card: dict, subject: str) -> dict[str, str]:
     """The mail's own thread (opened on its first press) with the card's link line posted once.
 
     📄 and ✍️ hold separate claims, so both can reach here at once (gateway press and the
-    watch tick); a lock around check-post-record keeps the first link line single.
+    scan); a lock around check-post-record keeps the first link line single.
     """
     import fcntl
 
@@ -413,23 +407,29 @@ def _gave_up(card: dict, action: str) -> None:
               file=sys.stderr)
 
 
-def _act(card: dict, owner: str, db, *, pressed: str = "") -> int:
-    """Run each new owner reaction on one card once; return actions run.
+def act_on(card: dict, message: dict, owner: str, db) -> int:
+    """The scan's path: run each new owner reaction ``message`` shows. An action that ran, runs or gave up on
+    this card is not asked about again, so an old press costs no read on every pass."""
+    closed = frozenset(action for action in ACTION_BY_EMOJI.values()
+                       if triage_store.digest_action_status(db, str(card["message_id"]), action) not in ("", "retry"))
+    try:
+        pressed = _owner_reactions(card, message, owner, skip=closed)
+    except Exception as error:  # noqa: BLE001 — one card's read never stops the others
+        code = error.code if isinstance(error, HTTPError) else 0
+        if code in (401, 403, 429):  # about the bot or the thread, not this card
+            raise
+        if code != 404:  # 404: deleted since the list was read
+            print(f"DIGEST-REACTION-READ-FAIL msg={card['message_id']} err={type(error).__name__}", file=sys.stderr)
+        return 0
+    return _act(card, pressed, db)
+
+
+def _act(card: dict, actions: list[str], db, *, pressed: str = "") -> int:
+    """Run each of the owner's actions on one card once; return actions run.
 
     ``pressed`` is the action the gateway just heard: a 📄 pressed again on a card whose
     text is already in its thread gets the thread link again instead of nothing.
     """
-    try:
-        actions = _owner_reactions(card, owner)
-    except HTTPError as error:
-        if error.code == 429:
-            raise
-        print(f"DIGEST-REACTION-READ-FAIL err={type(error).__name__}", file=sys.stderr)
-        return 0
-    except Exception as error:  # noqa: BLE001 — one card's read never stops the others
-        print(f"DIGEST-REACTION-READ-FAIL msg={card['message_id']} "
-              f"err={type(error).__name__}", file=sys.stderr)
-        return 0
     ran = 0
     for action in actions:
         stamp = triage_core.utc_now()
@@ -444,7 +444,8 @@ def _act(card: dict, owner: str, db, *, pressed: str = "") -> int:
             status = _run(action, card, attempt)
         except Exception as error:  # noqa: BLE001 — retried on a later tick, capped
             triage_store.finish_digest_action(
-                db, str(card["message_id"]), action, "retry", triage_core.utc_now(),
+                db, str(card["message_id"]), action,
+                "gave-up" if attempt >= MAX_ATTEMPTS else "retry", triage_core.utc_now(),
             )
             print(f"DIGEST-REACTION-FAIL action={action} msg={card['message_id']} "
                   f"err={triage_core.redact(str(error))[:160]}", file=sys.stderr)
@@ -465,21 +466,12 @@ def _recent_cards(now: datetime | None) -> tuple[object, list[dict]]:
     return db, triage_store.recent_digest_cards(db, since=(current - WINDOW).isoformat())
 
 
-def run_tick(*, now: datetime | None = None) -> int:
-    """Safety net: act once on each new owner reaction on recent digest cards."""
-    db, cards = _recent_cards(now)
-    if not cards:
-        return 0
-    owner = triage_confirm.owner_id()
-    ran = 0
-    for card in cards:
-        try:
-            ran += _act(card, owner, db)
-        except HTTPError as error:
-            if error.code != 429:
-                raise
-            break  # The shared REST client already backed off; leave the rest for later.
-    return ran
+def recent_threads(now: datetime | None) -> dict[str, list[dict]]:
+    """The cards ``digest_reaction_scan`` watches, by the thread they are in."""
+    threads: dict[str, list[dict]] = {}
+    for card in _recent_cards(now)[1]:
+        threads.setdefault(str(card["channel_id"]), []).append(card)
+    return threads
 
 
 def run_card(message_id: str, *, now: datetime | None = None, pressed: str = "") -> int:
@@ -493,4 +485,12 @@ def run_card(message_id: str, *, now: datetime | None = None, pressed: str = "")
     card = next((card for card in cards if str(card["message_id"]) == message_id), None)
     if card is None:
         return 0
-    return _act(card, triage_confirm.owner_id(), db, pressed=pressed)
+    try:
+        message = triage_confirm._api(  # noqa: SLF001 — shared rate-limited Discord client
+            "GET", f"/channels/{card['channel_id']}/messages/{card['message_id']}")
+        actions = _owner_reactions(card, message, triage_confirm.owner_id())
+    except HTTPError as error:
+        if error.code == 404:  # the card was deleted — nothing to act on
+            return 0
+        raise
+    return _act(card, actions, db, pressed=pressed)

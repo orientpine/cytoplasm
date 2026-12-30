@@ -556,23 +556,27 @@ def _notify_cancelled(draft: dict) -> None:
               f"err={triage_core.redact(str(error))[:120]}", file=sys.stderr)
 
 
-def _digest_reactions() -> None:
-    """Digest card 📄/✍️ reactions (read + draft only, never a send); never fails the tick."""
-    import digest_reaction_actions
-
-    try:
-        digest_reaction_actions.run_tick()
-    except Exception as error:  # noqa: BLE001 — approvals below must still be processed
-        print(f"DIGEST-REACTION-TICK-FAIL err={triage_core.redact(str(error))[:160]}",
-              file=sys.stderr)
+#: What the owner reads when the reactions stop being read (the runner shows at most 120 characters).
+_REACTIONS_STOPPED: Final = {
+    401: "디스코드가 봇 토큰을 거절해 메일 카드의 📄·✍️ 확인을 멈췄어요. 토큰을 바꾸면 바로 다시 돌고, 그대로여도 한 시간마다 한 번 확인해요",
+    403: "디스코드가 봇에게 메일 다이제스트 스레드를 보여 주지 않아 📄·✍️ 확인을 멈췄어요. 봇 권한을 고치면 한 시간 안에 다시 돌아요",
+}
 
 
 def cmd_digest_reactions_only(_args: argparse.Namespace) -> int:
     """Read only digest reactions; no draft approval loop, sync or thread settlement."""
-    if triage_mode.effective_mode() != "no-go":
-        import digest_reaction_scan
+    if triage_mode.effective_mode() == "no-go":
+        return 0
+    import digest_reaction_scan
 
+    try:
         digest_reaction_scan.run()
+    except digest_reaction_scan.Stopped as stop:
+        if not stop.asked:  # neither a new refusal nor a recovery: the runner leaves the open fault as it is
+            print("CRON-TIMER-SKIP reason=discord-refused")
+            return 0
+        print(f"error_code=auth_error {_REACTIONS_STOPPED[stop.code]}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -601,8 +605,6 @@ def cmd_watch(_args: argparse.Namespace) -> int:
     if os.environ.get("E2E_TEST_MODE"):
         raise triage_gate.GateError("watch는 프로덕션 전용 — E2E_TEST_MODE 거부", 3)
     mode = triage_mode.effective_mode()
-    if mode != "no-go":
-        _digest_reactions()
     import triage_digest_thread  # marks only rename threads, so they follow cards in every mode
 
     triage_digest_thread.settle()

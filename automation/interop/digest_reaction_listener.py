@@ -16,8 +16,8 @@ the gateway's event loop never waits on mail or the model.
 The listener only says "the owner pressed here"; the mail skill reads the reaction back
 from Discord and keeps every rule of the tick — owner (non-bot) only, digest cards only,
 once per (card, action) through the same SQLite claim, so a press seen here and on the
-next tick still runs once. The cron stays as the safety net for presses missed while the
-gateway restarts.
+next tick still runs once. The 20-second ``mail-digest-reactions`` timer covers presses
+missed while the gateway restarts.
 
 Armed only in the gateway main process of the account that owns the mail watcher (the
 wrapper file must exist — peer has none), and off with ``DIGEST_REACTION_LISTENER=0``.

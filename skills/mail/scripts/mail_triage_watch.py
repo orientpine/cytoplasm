@@ -95,7 +95,12 @@ def digest_card(message_id: str, emoji: str = "", *, scan: bool = False) -> int:
     )
     if result.returncode != 0:
         tail = (result.stderr or result.stdout).strip().splitlines()
-        print(_redact(tail[-1] if tail else f"rc={result.returncode}")[:300], file=sys.stderr)
+        # The timer runner reads a failed scan's reason from stdout; a single press is only logged.
+        print(_redact(tail[-1] if tail else f"rc={result.returncode}")[:300], file=sys.stdout if scan else sys.stderr)
+    if scan and result.returncode == 0 and (failed := result.stderr.strip().splitlines()):
+        print(_redact(failed[-1])[:300], file=sys.stderr)  # a read that failed: into the journal, the tick goes on
+    if scan and result.returncode == 0 and (lines := result.stdout.strip().splitlines()) and lines[-1].startswith("CRON-TIMER-SKIP "):
+        print(lines[-1])
     return result.returncode
 
 

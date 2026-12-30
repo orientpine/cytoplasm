@@ -20,7 +20,7 @@ Hermes 외부효과 평가기·플러그인·규칙 파일은 폐기했다(이�
 | `owner_proxy.py` | 소유자 대리 요청 — `interop_bot_prose` 의 유일한 예외. 사설 설정 `owner_proxy_bot_id`·`owner_proxy_origin_channel_id` 의 봇 하나가 `#agent-chat`(스레드 포함)에 옮겨 쓴 글을, 링크한 원문을 Discord API 로 읽어 소유자 작성·같은 guild·원문 채널(스레드)·24시간·1회(원장)를 모두 확인한 뒤에만 받는다. 확인 불가는 거부. 선택 키 `owner_proxy_origin_webhook_ids` 의 소유자 웹훅이 원문 채널 자체에 쓴 글도 원문으로 받는다(`via=owner-webhook`). 원문 검증이 실패해도 대리 봇의 접두어·본문 있는 글은 `admit` 이 대리 봇 요청(`via=dori`)으로 받는다(2026-10-10 소유자 지시). 다른 봇은 그대로 버린다. 접두어 이름은 `도리`(`PROXY_NAME`, 2026-10-11)이고 옛 `오모냥` 은 비권장으로 계속 받으며 수락 로그 `prefix=current|legacy|other` 로 구분한다. 승인 게이트·✅ 판정은 불변. I/O 어댑터(원장·원문 조회)는 `owner_proxy_io.py`. 규약 [interop §3.5](../../docs/guide/interop-규약.md) |
 | `owner_proxy_watch.py` | 레거시 대리 요청의 미응답 감시·중복 통지 방지 도우미. Hermes 플러그인 등록은 폐기했으며 새 감시 스레드를 자동으로 시작하지 않는다 |
 | `voice_transcript.py` | 레거시 소유자 음성의 로컬 전사·캐시 정리 도우미. Hermes 훅 호출은 폐기했고 독립 변환 계약만 보존한다 |
-| `digest_reaction_listener.py` | 레거시 Hermes 반응 리스너 도우미. 플러그인의 자동 install 호출은 폐기했다. 메일 워처의 카드 판정·2분 틱은 별도 경로로 보존한다 |
+| `digest_reaction_listener.py` | 레거시 Hermes 반응 리스너 도우미. 플러그인의 자동 install 호출은 폐기했다. 카드 판정은 메일 스킬의 20초 타이머 `mail-digest-reactions`가 한다 |
 | `loop_guard.py` | 봇 연쇄 분당 5회 상한 + 본문 해시 dedup |
 | `gate_driver.py` · `live_peer_driver.py` | 레거시 프로토콜 진단 드라이버(자동 배포하지 않음) |
 | `external_effect_gate.py` · `policy_paths.py` · `plugin_shim/` · `hermes_plugin/` | **묘비**(이슈 #150). v2.6.6 노드 홈에 남은 드롭인의 옛 `pin_import_root.sh` 가 이 네 경로를 새 트리에 요구하고, 없으면 exit 78 → 옛 세대 reconcile 틱이 릴리스를 롤백한다. 앞의 셋은 import 하면 `ImportError`, `hermes_plugin.register` 는 들어오는 이벤트를 모두 skip·도구 호출을 모두 block 해 옛 게이트웨이를 아무 일도 하지 않게 둔다. 평가기·허용 경로를 되살리지 않는다. v2.6.6 고정물: `tests/unit/fixtures/legacy_v2_6_6/` |

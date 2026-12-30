@@ -20,6 +20,7 @@ sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "skills" / "mail" / "scripts"))
 
 import digest_reaction_actions as actions  # noqa: E402
+import digest_reaction_scan as scan  # noqa: E402
 import mail_preflight  # noqa: E402
 import triage_approval  # noqa: E402
 import triage_cli  # noqa: E402
@@ -33,6 +34,7 @@ import triage_store  # noqa: E402
 import triage_transport  # noqa: E402
 
 OWNER_ID = "100000000000000001"
+CARD = "500000000000000001"
 BOT = {"id": "200000000000000002", "bot": True}
 OWNER = {"id": OWNER_ID}
 STRANGER = {"id": "300000000000000003"}
@@ -59,7 +61,7 @@ def _seed(db: Path, uid: str = "u-1") -> None:
     triage_store.record_digest_run(db, "2026-10-15T23:00:00Z", [{
         "item_no": 1, "uid": uid, "subject": "합성 제목", "sender_masked": "h",
         "category": "important", "flags": "", "summary": "", "note": "", "recv_date": "",
-        "reply_key": "1016-0800-1", "message_id": "card-1", "channel_id": "thread-1",
+        "reply_key": "1016-0800-1", "message_id": CARD, "channel_id": "thread-1",
     }])
 
 
@@ -68,11 +70,12 @@ def _discord(
 ) -> list[tuple[str, str]]:
     """Fake Discord: card reactions from ``users`` (emoji → reactors incl. the bot)."""
     def api(method: str, path: str, payload: object = None) -> object:
-        if (method, path) == ("GET", "/channels/thread-1/messages/card-1"):
-            return {"id": "card-1", "reactions": [
-                {"emoji": {"name": emoji}, "count": len(who), "me": BOT in who}
-                for emoji, who in users.items()
-            ]}
+        card = {"id": CARD, "reactions": [
+            {"emoji": {"name": emoji}, "count": len(who), "me": BOT in who} for emoji, who in users.items()]}
+        if (method, path) == ("GET", f"/channels/thread-1/messages/{CARD}"):  # the gateway's one press
+            return card
+        if (method, path) == ("GET", f"/channels/thread-1/messages?after={int(CARD) - 1}&limit=100"):  # the scan
+            return [card]
         if (method, path) == ("GET", "/channels/thread-1"):  # the digest thread
             return {"id": "thread-1", "type": 11, "parent_id": "chan-1", "guild_id": GUILD}
         if (method, path) == ("POST", "/channels/chan-1/threads"):  # a full-text thread
@@ -86,6 +89,7 @@ def _discord(
     posted: list[tuple[str, str]] = []
     OPENED.clear()
     monkeypatch.setattr(triage_confirm, "_api", api)
+    monkeypatch.setattr(triage_confirm, "bot_token", lambda: "made-up-token")
     monkeypatch.setattr(
         triage_confirm, "_reaction_users", lambda _c, _m, emoji: users[emoji],
     )
@@ -114,7 +118,7 @@ def test_a_reaction_from_anyone_but_the_owner_does_nothing(
     })
     monkeypatch.setattr(triage_transport, "_get_mail", lambda _uid: pytest.fail("read mail"))
 
-    assert actions.run_tick(now=_NOW) == 0
+    assert scan.run(now=_NOW) == 0
     assert posted == []
 
 
@@ -124,9 +128,9 @@ def test_the_same_owner_reaction_seen_on_every_tick_posts_the_body_once(
     posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT, OWNER], actions.DRAFT_EMOJI: [BOT]})
     monkeypatch.setattr(triage_transport, "_get_mail", _mail)
 
-    first = actions.run_tick(now=_NOW)
+    first = scan.run(now=_NOW)
     after_first = list(posted)
-    second = actions.run_tick(now=_NOW)
+    second = scan.run(now=_NOW)
 
     assert (first, second) == (1, 0)
     assert posted == after_first
@@ -153,7 +157,7 @@ def test_a_failed_read_is_retried_later_and_capped(
 
     monkeypatch.setattr(triage_transport, "_get_mail", flaky)
 
-    runs = [actions.run_tick(now=_NOW) for _ in range(actions.MAX_ATTEMPTS + 2)]
+    runs = [scan.run(now=_NOW) for _ in range(actions.MAX_ATTEMPTS + 2)]
 
     assert runs == [0] * (actions.MAX_ATTEMPTS + 2)
     assert len(calls) == actions.MAX_ATTEMPTS
@@ -163,7 +167,7 @@ def test_a_failed_read_is_retried_later_and_capped(
 def test_cards_of_an_old_digest_are_not_read(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(triage_confirm, "_api", lambda *_a: pytest.fail("read an old card"))
 
-    assert actions.run_tick(now=datetime(2026, 10, 30, tzinfo=UTC)) == 0
+    assert scan.run(now=datetime(2026, 10, 30, tzinfo=UTC)) == 0
 
 
 def test_a_long_body_is_split_under_the_message_limit_without_losing_text() -> None:
@@ -216,13 +220,9 @@ def test_the_draft_reaction_writes_a_draft_that_the_watch_tick_does_not_send(
         mail_preflight, "execute_cli_draft", lambda *_a: pytest.fail("a draft was sent"),
     )
 
-    # The seeded digest run is fixed in time; pin the tick's clock to the file's _NOW so the
-    # 3-day card window does not expire the card (it did on 2026-10-18 23:00 UTC).
-    tick = actions.run_tick
-    monkeypatch.setattr(actions, "run_tick", lambda **_k: tick(now=_NOW))
-
+    assert scan.run(now=_NOW) == 1
     assert triage_cli.cmd_watch(argparse.Namespace()) == 0
-    assert triage_cli.cmd_watch(argparse.Namespace()) == 0
+    assert scan.run(now=_NOW) == 0
 
     records = [json.loads(p.read_text(encoding="utf-8"))
                for p in (tmp_path / "gate" / "drafts").glob("*.json")]
@@ -260,8 +260,8 @@ def test_a_draft_reaction_that_needs_the_owner_asks_under_the_card_without_a_car
     monkeypatch.setattr(triage_pipeline, "_post_draft_for_approval",
                         lambda *_a, **_k: pytest.fail("an approval card was posted"))
 
-    assert actions.run_tick(now=_NOW) == 1
-    assert actions.run_tick(now=_NOW) == 0  # once per card and action
+    assert scan.run(now=_NOW) == 1
+    assert scan.run(now=_NOW) == 0  # once per card and action
 
     assert list((tmp_path / "gate" / "drafts").glob("*.json")) == []
     assert [body[:2] for channel, body in posted if channel == "thread-1"] == ["🧵 "]
@@ -335,9 +335,9 @@ def test_a_press_heard_by_the_gateway_runs_that_card_once_and_the_tick_does_not_
     posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT, OWNER], actions.DRAFT_EMOJI: [BOT]})
     monkeypatch.setattr(triage_transport, "_get_mail", _mail)
 
-    assert actions.run_card("card-1", now=_NOW) == 1
-    assert actions.run_card("card-1", now=_NOW) == 0
-    assert actions.run_tick(now=_NOW) == 0
+    assert actions.run_card(CARD, now=_NOW) == 1
+    assert actions.run_card(CARD, now=_NOW) == 0
+    assert scan.run(now=_NOW) == 0
     assert len(OPENED) == 1 and len(posted) == 3  # link line, text + attachments, once
 
 
@@ -388,16 +388,16 @@ def test_pressing_body_again_points_at_the_same_thread_without_opening_another(
 ) -> None:
     posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT, OWNER]})
     monkeypatch.setattr(triage_transport, "_get_mail", _mail)
-    assert actions.run_card("card-1", now=_NOW, pressed="body") == 1
+    assert actions.run_card(CARD, now=_NOW, pressed="body") == 1
     before = list(posted)
 
-    assert actions.run_card("card-1", now=_NOW, pressed="body") == 0
-    assert actions.run_tick(now=_NOW) == 0  # the tick never re-posts the link
+    assert actions.run_card(CARD, now=_NOW, pressed="body") == 0
+    assert scan.run(now=_NOW) == 0  # the tick never re-posts the link
 
     assert len(OPENED) == 1  # the same mail's thread, not a second one
     assert len(posted[len(before):]) == 1  # a pointer, not another copy of the text
     assert posted[-1][0] == "thread-1" and posted[-1][1].startswith("🧵 ")
-    assert triage_store.digest_body_thread(db, "card-1")["thread_id"] == BODY_THREAD
+    assert triage_store.digest_body_thread(db, CARD)["thread_id"] == BODY_THREAD
 
 
 def test_a_failure_after_the_thread_opened_resumes_in_that_thread(
@@ -416,8 +416,8 @@ def test_a_failure_after_the_thread_opened_resumes_in_that_thread(
 
     monkeypatch.setattr(triage_confirm, "post_in", flaky)
 
-    assert actions.run_tick(now=_NOW) == 0
-    assert actions.run_tick(now=_NOW) == 1
+    assert scan.run(now=_NOW) == 0
+    assert scan.run(now=_NOW) == 1
 
     assert len(OPENED) == 1  # the retry reused the thread it opened
     assert [c for c, _ in posted].count("thread-1") == 1  # the link line, once
@@ -431,7 +431,7 @@ def test_a_long_body_goes_to_its_thread_in_parts_under_the_limit(
     long_text = "\n\n".join(f"{n}번째 문단. " + "가나다라마바사 " * 40 for n in range(30))
     monkeypatch.setattr(triage_transport, "_get_mail", lambda uid: _mail(uid, long_text))
 
-    assert actions.run_tick(now=_NOW) == 1
+    assert scan.run(now=_NOW) == 1
 
     in_thread = [body for channel, body in posted if channel == BODY_THREAD]
     assert len(in_thread) > 4 and all(len(body) <= 2000 for body in in_thread)
