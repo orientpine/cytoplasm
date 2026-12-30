@@ -264,7 +264,7 @@ def _open_login_page(browser: AgentBrowser, cfg: Config) -> None:
 
 
 #: The account is locked now. A warning that a lock is coming is not: a refused OTP must keep its retry.
-_LOCKED = "account (is )?locked|잠겼|잠겨|잠긴|잠금 ?(처리|상태|되었|됐)"
+_LOCKED = "account (is )?locked|잠겼|잠겨 ?있|잠긴 (계정|상태)|잠금 ?(처리 ?)?(된|되었|됐)|잠금 ?상태(입|이)"
 # Submit by calling the page's own login() JS function - this bypasses any visual overlay (popups)
 # that might be blocking the click. The page's integratedLogin.js (read 2026-12-29) first asks
 # /rsa.json for a key, then posts to /integrated/login and gets JSON: `result` false is a refusal,

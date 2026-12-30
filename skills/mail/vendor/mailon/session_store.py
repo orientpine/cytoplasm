@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from .browser import AgentBrowser, BrowserError
 from .config import Config, env_seconds
 from .login import _on_login_page
-from .login_guard import LoginGuard, fingerprint, write_private
+from .login_guard import LoginGuard, LoginStopped, fingerprint, write_private
 
 
 log = logging.getLogger(__name__)
@@ -42,8 +42,12 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
     Reaching the mail page is not yet proof: the caller still asks the mail list for an answer. A
     session that fails leaves no cookie behind, or the login page would send the browser past its form.
     """
-    LoginGuard(cfg).check()
     path = _path(cfg)
+    try:
+        LoginGuard(cfg).check()
+    except LoginStopped:
+        path.unlink(missing_ok=True)  # after a release the credentials themselves must work
+        raise
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         path.unlink()

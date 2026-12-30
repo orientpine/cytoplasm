@@ -458,7 +458,8 @@ def _enter_mailbox(browser: AgentBrowser, cfg, scraper: InboxScraper) -> float:
     if logged_in_at is not None:
         try:
             scraper.resolve_inbox_folder_uid()
-            if scraper.fetch_list_page(1).get("result") is True:
+            page = scraper.fetch_list_page(1)
+            if isinstance(page, dict) and page.get("result") is True:
                 return logged_in_at
             log.warning("the mail list refused the saved session; logging in")
         except (BrowserError, RuntimeError, ValueError) as error:

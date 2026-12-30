@@ -140,6 +140,8 @@ def test_a_refusal_stops_every_later_login(cfg: _Cfg, answer: dict, kind: str) -
     ("비밀번호를 5회 틀려 계정이 잠겼습니다.", True), ("잠금 처리된 계정입니다.", True),
     ("You have failed sign-in attempts 3 times.\nYour access will be limited if you fail more than 5 times.", False),
     ("Your account will be locked after 5 failed attempts.", False), ("5회 틀리면 계정이 잠금됩니다.", False),
+    ("5회 이상 틀리면 계정이 잠금 처리됩니다.", False), ("한 번 더 틀리면 계정이 잠깁니다.", False),
+    ("계정이 잠금 상태입니다.", True), ("계정이 잠겨 있습니다.", True),
 ])
 def test_only_a_lock_that_happened_reads_as_locked(message: str, locked: bool) -> None:
     assert login_mod._LOCKED in login_mod._SUBMIT_JS
@@ -336,8 +338,8 @@ class _Scraper:
     def resolve_inbox_folder_uid(self) -> str:
         return "1"
 
-    def fetch_list_page(self, _page: int) -> dict:
-        return {"result": self.alive}
+    def fetch_list_page(self, _page: int) -> dict | None:
+        return {"result": True} if self.alive else None
 
 
 class _Session(_Webmail):
@@ -413,3 +415,6 @@ def test_a_stopped_account_is_not_collected_through_an_old_session(cfg: _Cfg) ->
     with pytest.raises(LoginStopped):
         _collect_once(cfg, page)
     assert page.opens == 0
+    # And a release does not bring it back: the credentials themselves must work.
+    login_guard.release(cfg.data_dir)
+    assert _collect_once(cfg, _Session(OK)) == 1

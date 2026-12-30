@@ -2,7 +2,8 @@
 
 WHY (2026-12-29): the collection logs in afresh every 10 minutes, 102 times a day, and a refused
 login changed nothing about the next one. mailon.kr locks an account after a few failed sign-ins
-(its login page carries "Account locked after {0} failed sign-in attempts"), so a changed password
+(its login page can say "Account locked after {0} failed sign-in attempts. Reset your password to
+unlock."), so a changed password
 would have locked the owner's mail within the hour.
 
 One private file in the runtime's data directory holds the decision for every command that logs in
