@@ -3,7 +3,7 @@
 v2 (B안, 2026-09-04): each new recording goes through the injected extractor before
 its note is frozen. A permanent skip (no LLM configured) freezes a
 note that says so; a transient failure (LifelogExtractError) defers the recording to
-the next poll instead of freezing a degraded note forever — same principle as the
+a later poll (``pace``: 30 minutes, then longer) instead of freezing a degraded note forever — same principle as the
 empty-summary skip.
 """
 
@@ -40,7 +40,7 @@ class DiscoveryResult:
     planned: tuple[str, ...]
     skipped: tuple[str, ...]
     skipped_durations: tuple[tuple[str, int], ...] = ()
-    #: Recordings whose field extraction failed this poll — not frozen, retried next poll.
+    #: Recordings whose field extraction failed this poll — not frozen, retried later (``pace``).
     deferred: tuple[str, ...] = ()
     #: (녹음 이름, 그 노트에서 고친 어절들). 감사 로그는 효과 경계가 남긴다.
     corrections: tuple[tuple[str, tuple[term_correction.Correction, ...]], ...] = ()
