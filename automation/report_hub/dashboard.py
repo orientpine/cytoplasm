@@ -46,11 +46,13 @@ _PAGE_TEMPLATE: Final = """<!doctype html>
   .status-done {{ background: #d9f2e2; }}
   .status-start {{ background: #dfeafc; }}
   .status-blocked {{ background: #fbe9d0; }}
+  .stopped {{ background: #fbe0e0; padding: .6rem .8rem; border-radius: .4rem; }}
   form {{ margin-top: 1rem; display: flex; gap: .8rem; align-items: center; }}
 </style>
 </head>
 <body>
 <h1>Autophagy Report Hub — #agents-log</h1>
+{stopped}
 <form method="get" action="/">
   <label>Agent
     <select name="agent">{agent_options}</select>
@@ -113,7 +115,9 @@ def render_page(query: ReportQuery, agent_filter: str, status_filter: str) -> st
     """Build the full dashboard HTML for the given filters."""
     rows = query.reports(agent_id=agent_filter or None, status=status_filter or None)
     agents = [name for name, _ in query.counts_by_agent()]
+    stopped = query.stopped()
     return _PAGE_TEMPLATE.format(
+        stopped=f'<p class="stopped" role="alert">{html.escape(stopped)}</p>' if stopped else "",
         agent_options=_options(sorted(agents), agent_filter),
         status_options=_options(list(_STATUSES), status_filter),
         agent_counts=_count_rows(query.counts_by_agent(), "agent"),

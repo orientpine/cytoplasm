@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS collector_state (
 """
 
 _WATERMARK_KEY = "agents_log_watermark"
+_STOPPED_KEY = "reading_stopped"
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,10 +123,15 @@ class ReportStore:
         return None if record is None else str(record["value"])
 
     def set_watermark(self, message_id: str) -> None:
+        self._set(_WATERMARK_KEY, message_id)
+
+    def set_stopped(self, reason: str) -> None:
+        """Why the collector does not read now, for the dashboard; ``""`` while it reads."""
+        self._set(_STOPPED_KEY, reason)
+
+    def _set(self, key: str, value: str) -> None:
         self._connection.execute(
-            "INSERT OR REPLACE INTO collector_state (key, value) VALUES (?, ?)",
-            (_WATERMARK_KEY, message_id),
-        )
+            "INSERT OR REPLACE INTO collector_state (key, value) VALUES (?, ?)", (key, value))
         self._connection.commit()
 
 
@@ -143,6 +149,11 @@ class ReportQuery:
 
     def close(self) -> None:
         self._connection.close()
+
+    def stopped(self) -> str:
+        record = self._connection.execute(
+            "SELECT value FROM collector_state WHERE key = ?", (_STOPPED_KEY,)).fetchone()
+        return "" if record is None else str(record["value"])
 
     def reports(self, agent_id: str | None = None, status: str | None = None) -> list[ReportRow]:
         """Timeline-ordered reports, optionally filtered by agent and status."""
