@@ -313,6 +313,25 @@ def test_a_failing_webmail_is_asked_less_and_less_often_then_as_before(monkeypat
     assert _runs(monkeypatch, _ok(1), range(630, 670, 10)) == [630, 640, 650, 660]
 
 
+@pytest.mark.parametrize(("hour", "longest"), [(9, 20), (18, 20), (19, 30), (7, 30)])
+def test_a_slow_webmail_waits_at_most_half_an_hour_and_less_in_working_hours(monkeypatch, hour: int, longest: int) -> None:
+    started = watch.datetime(2026, 12, 30, hour, 0, tzinfo=watch.KST)
+    for _ in range(6):
+        watch._wait_longer(started, slow=True)
+    until = watch.datetime.fromisoformat(watch._read_state("retry.json")["not_before"])
+    assert until - started + watch.TICK_SLACK == watch.timedelta(minutes=longest)
+
+
+def test_a_slow_webmail_that_goes_down_starts_at_the_first_wait(monkeypatch) -> None:
+    started = watch.datetime(2026, 12, 30, 12, 0, tzinfo=watch.KST)
+    waits = []
+    for slow in (True, True, True, True, False, False, False):
+        watch._wait_longer(started, slow=slow)
+        until = watch.datetime.fromisoformat(watch._read_state("retry.json")["not_before"])
+        waits.append(int((until - started + watch.TICK_SLACK).total_seconds() // 60))
+    assert waits == [10, 20, 20, 20, 10, 20, 40]
+
+
 def test_a_failure_on_this_side_does_not_wait(monkeypatch) -> None:
     config = (1, json.dumps({"status": "error", "error_code": "config_error"}))
     assert _runs(monkeypatch, config, range(0, 40, 10)) == [0, 10, 20, 30]

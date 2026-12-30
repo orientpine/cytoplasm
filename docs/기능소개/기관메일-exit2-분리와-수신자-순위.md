@@ -44,17 +44,15 @@ leave`)는 잘못된 OTP 와 멈춘 제출을 가릴 수 없어 그대로 미정
 답을 읽어, 거절은 `login_stopped`(인증), 서버가 답하지 못한 것은 `login_unanswered`(브라우저 쪽)로 가르고, 답을 읽지
 못한 경우만 이 미정으로 남는다([소개](기관메일-로그인-거절-멈춤.md)).
 
-**느린 페이지 끝에 수집이 터질 때(exit 3).** 느린 페이지 뒤 재시도가 받은메일함 folderUid 를 끝내
-못 찾거나(`could not resolve inbox folderUid`), 재시도가 남은 시간을 다 쓰면(`sync retry deadline
-reached`, 시그니처 `retry_deadline`) mailon 은 exit 2 가 아니라 exit 3(구조 실패)으로 끝나고 래퍼는
+**느린 페이지 끝에 수집이 터질 때(exit 3).** 느린 페이지에서 받은메일함 folderUid 를 끝내
+못 찾으면(`could not resolve inbox folderUid`) mailon 은 exit 2 가 아니라 exit 3(구조 실패)으로 끝나고 래퍼는
 state.db 폴백으로 답한다. 2026-12-18 에는 이 길이 exit 2 분류를 거치지 않아 `mail-sync-watch` 줄에
 `browser_error` 가 없었고, 느린 웹메일 두 틱 만에 고장이 열렸다. 이제 워처가 폴백의 시그니처를 같은
 분류로 읽어 브라우저 쪽이면 `error_code=browser_error` 를 실어 느린 사이트 한 시간을 기다린다.
 
 **그 실행이 이미 느린 페이지를 만났을 때.** 12-13·12-14·12-15·12-18 네 번 모두 같은 느린 웹메일이었는데,
 마지막 FAIL 줄이 분류가 아직 모르는 문구여서 두 번째 틱에 고장이 열렸다. 그래서 래퍼가 그 실행의
-출력(mailon 로그와 stderr) 에 mailon 자신의 느린 페이지 재시도 줄(`failed on a slow page`·`no time left for a
-second one`)이나 agent-browser 의 시간 초과 오류(`CDP command timed out` 등)가 있으면
+출력(mailon 로그와 stderr) 에 agent-browser 의 시간 초과 오류(`CDP command timed out` 등)가 있으면
 `slow_page_seen` 으로 남기고, 그러면 끝 문구가 무엇이든(처음 보는 문구·크래시 포함)
 `browser_error` 로 읽는다. 페이지가 인용한 글(`snippet=`)은 빼고 본다. 로그인 거부(`LoginError`)는 그래도
 첫 틱에 열고, 로그인 페이지를 떠나지 못한 실패(`login did not leave`, 시그니처 `login_not_left` — 틀린

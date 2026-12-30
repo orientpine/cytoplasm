@@ -90,9 +90,6 @@ class BrowserError(RuntimeError):
     def __init__(self, message: str = "", *, command: str = "") -> None:
         super().__init__(message)
         self.command = command
-        #: Set by ``login`` when the failure came after the credentials were submitted, so the
-        #: sync never submits them a second time (the first may have been a rejection).
-        self.credentials_submitted = False
 
 
 class AgentBrowser:
@@ -292,8 +289,8 @@ class AgentBrowser:
         except OSError as e:
             log.debug("session config cleanup skipped: %s", e)
 
-    def current_url(self) -> str:
-        return self._run(["get", "url"]).strip()
+    def current_url(self, timeout: int | None = None) -> str:
+        return self._run(["get", "url"], timeout_override=timeout).strip()
 
     def title(self) -> str:
         return self._run(["get", "title"]).strip()
@@ -378,9 +375,9 @@ class AgentBrowser:
 
     # ------------------------------------------------------------ scripts
 
-    def eval_js(self, js: str) -> str:
+    def eval_js(self, js: str, timeout: int | None = None) -> str:
         """Run JS via stdin to avoid quoting problems. Returns stdout."""
-        return self._run(["eval", "--stdin"], input_text=js)
+        return self._run(["eval", "--stdin"], input_text=js, timeout_override=timeout)
 
     def eval_json(self, js: str):
         """Run JS and JSON-parse the result. Your JS must return JSON-serializable."""

@@ -123,19 +123,16 @@ def test_a_backfill_reread_in_the_same_sync_leaves_the_mail_unread(tmp_path: Pat
     assert [form["mailUids"] for form in box.posts] == [["42"], ["42"]]
 
 
-@pytest.mark.parametrize("stop", ["terminate", "deadline"])
 @pytest.mark.parametrize("folder", [INBOX, DRAFTS])
 @pytest.mark.parametrize("during", ["read", "save"])
 def test_a_stopped_sync_ends_at_once_without_a_restore_request(
-    during: str, folder: str, stop: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    during: str, folder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MAILON_KEEP_UNREAD", "1")
     box = _Mailbox(tmp_path, folder)
 
     def stopped(*_a: object, **_k: object) -> None:
-        if stop == "terminate":
-            mailon_main._raise_terminated(signal.SIGTERM, None)
-        raise mailon_main.SyncRetryDeadline("deadline")
+        mailon_main._raise_terminated(signal.SIGTERM, None)
 
     monkeypatch.setattr(*((scraper_mod, "parse_view_async_html") if during == "read" else (mailon_main, "write_mail")), stopped)
 

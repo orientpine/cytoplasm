@@ -45,6 +45,7 @@ if cmd == "sync":
             pathlib.Path("terminated.txt").write_text("sigterm")
             sys.exit(3)
         signal.signal(signal.SIGTERM, _term)
+        print("[INFO] mailon.login: dismissing popups", flush=True)
         time.sleep(30)
         sys.exit(0)
 if cmd == "status":
@@ -487,8 +488,9 @@ def test_sync_timeout_lets_mailon_finish_its_run_before_kill(
     """
     set_mode(stub_repo, "hang")
     monkeypatch.setenv("MAIL_WRAPPER_TIMEOUT", "1")
-    rc, _out, err = mail_wrapper.run_mailon(mail_wrapper._cfg(), ["sync", "--limit", "1"])
+    rc, out, err = mail_wrapper.run_mailon(mail_wrapper._cfg(), ["sync", "--limit", "1"])
     assert rc == -7 and "timeout" in err
+    assert mail_wrapper.webmail_answered(out, err)  # what it logged is kept: a slow webmail, not one that is down
     assert (stub_repo / "terminated.txt").read_text() == "sigterm"
 
 

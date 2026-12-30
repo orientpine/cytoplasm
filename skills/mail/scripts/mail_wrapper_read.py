@@ -111,6 +111,22 @@ def slow_page_seen(output: str) -> bool:
     return any(marker in output for marker in MAILON_INTERFACE["slow_page_markers"])
 
 
+#: The network or a 5xx ended the run, whatever answered before it.
+_SERVER_DOWN = re.compile(r"net::ERR_|HTTP 5\d\d")
+
+
+def webmail_answered(out: str, err: str) -> bool:
+    """Did mailon.kr answer in this run before it failed? Then it was slow, else it was down. A run that ended on the
+    network, or on a server that gave the submitted login no verdict, counts as down."""
+    signature = classify_stderr(err)
+    if _SERVER_DOWN.search(err) or (signature == "login_unanswered" and "the page stopped answering" not in err):
+        return False
+    if signature == "login_form_not_ready":  # a page came, its fields never did: only slow days showed this so far
+        return True
+    output = _PAGE_SNIPPET.sub("", f"{out}\n{err}")
+    return any(marker in output for marker in MAILON_INTERFACE["answered_markers"])
+
+
 def run_mailon(cfg: dict, argv: list[str]) -> tuple[int, str, str]:
     """Run only the cached read-only mailon command surface."""
     cmd = [str(cfg["python"]), "-m", MAILON_INTERFACE["module"], *argv]
@@ -130,11 +146,11 @@ def run_mailon(cfg: dict, argv: list[str]) -> tuple[int, str, str]:
         # A bare SIGKILL left rows `running` and a browser alive for 15 h (2026-10-13).
         proc.terminate()
         try:
-            proc.communicate(timeout=TERMINATE_GRACE_SECONDS)
+            out, _ = proc.communicate(timeout=TERMINATE_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.communicate()
-        return -7, "", "mailon subprocess timeout"
+            out, _ = proc.communicate()
+        return -7, out or "", "mailon subprocess timeout"
     return proc.returncode, out, err
 
 

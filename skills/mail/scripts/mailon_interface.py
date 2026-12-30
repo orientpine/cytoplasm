@@ -91,9 +91,6 @@ MAILON_INTERFACE = {
         "browser_error": "BrowserError",
         # folders.finish_page_boot gave up: the mail page never built itself after login.
         "page_not_booted": "mail page did not build itself",
-        # main.SyncRetryDeadline: the one retry mailon takes only after a slow-page failure ran
-        # out of its time (an exit 3 crash). The page again, never a credential.
-        "retry_deadline": "sync retry deadline reached",
         # Last, so every named signature above (a rejected login above all) still wins: any other
         # error line agent-browser printed itself (BrowserError's "stderr=✗ " quote, page text in
         # `snippet=` stripped first). It is the browser tool failing, never the webmail judging the
@@ -103,16 +100,20 @@ MAILON_INTERFACE = {
         "agent_browser_error": "stderr=✗ ",
     },
     # A run that met a slow page before it failed (2026-12-18). Whatever its last FAIL line says,
-    # the webmail was slow in that run: mailon's own lines when it judged an attempt a slow-page
-    # failure (main.cmd_sync, logged to stdout), and agent-browser's own timeout errors anywhere
-    # in the run. Read on stdout and stderr together, page text (`snippet=`) stripped first.
+    # the webmail was slow in that run: agent-browser's own timeout errors anywhere in the run. Read on stdout and stderr together, page text (`snippet=`) stripped first.
     "slow_page_markers": (
-        "failed on a slow page after ",
-        ", no time left for a second one ",
         "stderr=✗ CDP command timed out",
         "stderr=✗ Failed to read: Resource temporarily unavailable",
         "stderr=✗ Operation timed out",
         "agent-browser timed out after ",
+    ),
+    # A run the webmail answered before it failed (2026-12-30): the login page was reached or its fields were
+    # there, or the kept session opened the mailbox. mail-sync-watch asks a slow webmail again sooner than one
+    # that is down. All are mailon's own log lines (login.py, session_store.py).
+    "answered_markers": (
+        "login page open timed out after reaching ",
+        "mailon.login: dismissing popups",
+        "mailon.session_store: reusing the session of ",
     ),
 }
 
@@ -157,9 +158,8 @@ SYNC_FALLBACK_NOTE = (
 MAILON_ENV_ALLOWLIST = (
     "MAILON_ID", "MAILON_PW", "MAILON_TOTP_SECRET",
     "MAILON_LOGIN_URL", "HEADLESS", "MAX_MAILS_PER_RUN", "MAILON_KEEP_UNREAD",
-    # Sync waits a node may tune without a code change (seconds; see mailon.main.cmd_sync).
-    "MAILON_INBOX_WAIT_S", "MAILON_SYNC_RETRY_PAUSE_S", "MAILON_SYNC_RETRY_WITHIN_S",
-    "MAILON_SYNC_RETRY_DEADLINE_S", "MAILON_LOGIN_LEAVE_S", "MAILON_SESSION_MAX_AGE_S",
+    # Sync waits a node may tune without a code change (seconds).
+    "MAILON_INBOX_WAIT_S", "MAILON_LOGIN_LEAVE_S", "MAILON_SESSION_MAX_AGE_S",
 )
 SYSTEM_ENV_KEEP = (
     "HOME", "PATH", "LANG", "LC_ALL", "TZ", "TERM", "USER", "LOGNAME",

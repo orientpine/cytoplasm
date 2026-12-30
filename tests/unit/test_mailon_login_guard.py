@@ -189,9 +189,8 @@ def test_the_otp_retry_is_not_renewed_by_a_run_that_died_between(cfg: _Cfg) -> N
                 raise BrowserError("gone")
             super().open(url)
 
-    with pytest.raises(BrowserError) as died:
+    with pytest.raises(BrowserError):
         login_mod.login(_Dies(OTP), cfg)
-    assert died.value.credentials_submitted
     page = _Webmail(OTP)
     with pytest.raises(LoginStopped):
         login_mod.login(page, cfg)
@@ -336,9 +335,14 @@ class _Scraper:
         self.alive = alive
 
     def resolve_inbox_folder_uid(self) -> str:
+        self.waited_for_rows = True
+        self.folder_uid = "1"
         return "1"
 
-    def fetch_list_page(self, _page: int) -> dict | None:
+    folder_uid: str | None = None
+
+    def fetch_list_page(self, _page: int, timeout_s: int | None = None) -> dict | None:
+        self.asked = (self.folder_uid, timeout_s)
         return {"result": True} if self.alive else None
 
 
@@ -367,8 +371,126 @@ class _Session(_Webmail):
 
 
 def _collect_once(cfg: _Cfg, page: _Session, *, alive: bool = True) -> int:
-    session_store.save(page, cfg, mailon_main._enter_mailbox(page, cfg, _Scraper(alive)))
+    scraper = _Scraper(alive)
+    session_store.save(page, cfg, mailon_main._enter_mailbox(page, cfg, scraper), scraper.folder_uid or "")
     return page.submits
+
+
+class _SlowSession(_Session):
+    """The mail page's load passes agent-browser's limit; ``reached`` is the address it shows then."""
+
+    why = "✗ Operation timed out. The page may still be loading or the element may not exist."
+
+    def __init__(self, *answers: dict, reached: str = MAIL, valid: bool = True) -> None:
+        super().__init__(*answers, valid=valid)
+        self.reached, self.url_waits = reached, []
+
+    def open(self, url: str) -> None:
+        super().open(url)
+        if url == MAIL:
+            self.url = self.reached
+            raise BrowserError(f"agent-browser failed (1): cmd=open stderr={self.why}")
+
+    def current_url(self, timeout: int | None = None) -> str:
+        self.url_waits.append(timeout)
+        if timeout and self.mute:
+            raise BrowserError("agent-browser timed out after 5s: get url")
+        return self.url
+
+    mute = False
+    no_tree: list | None = None
+    tree_after: int | None = 0  # how many questions until the page has its folder tree; None: never
+    asked = 0
+
+    def eval_js(self, js: str, timeout: int | None = None) -> str:
+        if "mailboxTree" not in js:
+            return super().eval_js(js) if timeout is None else "null"
+        self.asked += 1
+        there = self.tree_after is not None and self.asked > self.tree_after
+        return json.dumps([{"nodeId": "49529", "text": "Sent", "actionType": 4, "folderType": 0}] if there else self.no_tree)
+
+
+def test_a_slow_mail_page_keeps_the_session_when_the_list_answers(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    page, scraper = _SlowSession(), _Scraper()
+
+    assert mailon_main._enter_mailbox(page, cfg, scraper) and page.submits == 0
+    assert scraper.asked == ("1", session_store.SLOW_LIST_S) and not hasattr(scraper, "waited_for_rows")
+    assert page.url_waits == [session_store.SLOW_URL_S]
+
+
+@pytest.mark.parametrize(("reached", "alive"), [(MAIL, False), (LOGIN, True), ("about:blank", True)])
+def test_a_slow_page_with_no_good_session_costs_exactly_one_login(cfg: _Cfg, reached: str, alive: bool) -> None:
+    _collect_once(cfg, _Session(OK))
+    page = _SlowSession(OK, reached=reached)
+    assert _collect_once(cfg, page, alive=alive) == 1
+    assert page.opens == 2  # the mail page once, the login page once
+
+
+@pytest.mark.parametrize("no_tree", [None, []])
+@pytest.mark.parametrize(("tree_after", "logins"), [(0, 0), (1, 0), (None, 1)])
+def test_a_slow_page_is_kept_for_the_folders_only_with_its_folder_tree(
+    cfg: _Cfg, tree_after: int | None, logins: int, no_tree: list | None,
+) -> None:
+    # Without the tree the user folders and the drafts would be skipped in a run that reads as a success.
+    _collect_once(cfg, _Session(OK))
+    page = _SlowSession(OK)
+    page.tree_after, page.no_tree = tree_after, no_tree
+    mailon_main._enter_mailbox(page, cfg, _Scraper(), tree=True)
+    assert page.submits == logins and bool(page.cookies) == (logins == 0)
+
+
+@pytest.mark.parametrize(("folders", "needed"), [(["inbox"], False), (["inbox", "sent"], True), (["inbox", "sent", "user"], True)])
+def test_a_collection_of_more_than_the_inbox_asks_for_the_folder_tree(cfg: _Cfg, monkeypatch, folders, needed) -> None:
+    class _Entered(Exception):
+        pass
+
+    def enter(*_a, tree: bool = False) -> float:
+        raise _Entered(tree)
+
+    monkeypatch.setattr(mailon_main, "_enter_mailbox", enter)
+    monkeypatch.setattr(mailon_main, "InboxScraper", lambda *_a, **_k: None)
+    settings = type("Settings", (), {"attachments_dir": cfg.data_dir})()
+    with pytest.raises(_Entered) as entered:
+        mailon_main._sync_once(None, settings, None, folders, None, None, [0])
+    assert entered.value.args == (needed,)
+
+
+@pytest.mark.parametrize("silent", ["address", "list"])
+def test_a_slow_page_that_stops_answering_costs_exactly_one_login(cfg: _Cfg, silent: str) -> None:
+    class _Silent(_Scraper):
+        def fetch_list_page(self, _page: int, timeout_s: int | None = None) -> dict | None:
+            if timeout_s:
+                raise BrowserError(f"agent-browser timed out after {timeout_s}s: eval --stdin")
+            return {"result": True}
+
+    _collect_once(cfg, _Session(OK))
+    page = _SlowSession(OK)
+    page.mute = silent == "address"
+    mailon_main._enter_mailbox(page, cfg, _Silent() if silent == "list" else _Scraper())
+    assert page.submits == 1 and page.cookies == []
+
+
+def test_an_address_that_never_answers_is_not_asked_again(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    page = _SlowSession(OK)
+    page.why = "✗ CDP command timed out: Page.navigate"
+    assert _collect_once(cfg, page) == 1
+    assert session_store.SLOW_URL_S not in page.url_waits
+
+
+def test_a_slow_page_with_a_refused_login_still_stops(cfg: _Cfg) -> None:
+    _collect_once(cfg, _Session(OK))
+    with pytest.raises(LoginStopped):
+        _collect_once(cfg, _SlowSession(PASSWORD, reached=LOGIN))
+    with pytest.raises(LoginStopped):
+        _collect_once(cfg, _SlowSession(OK))
+
+
+def test_a_session_kept_before_the_inbox_was_noted_logs_in_when_the_page_is_slow(cfg: _Cfg) -> None:
+    page = _Session(OK)
+    session_store.save(page, cfg, mailon_main._enter_mailbox(page, cfg, _Scraper()))
+    assert _collect_once(cfg, _SlowSession(OK)) == 1
 
 
 def test_the_next_collection_reuses_the_session(cfg: _Cfg) -> None:

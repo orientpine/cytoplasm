@@ -35,7 +35,7 @@ from .browser import AgentBrowser, BrowserError, unique_session_name
 from .config import PROJECT_ROOT, env_seconds, load_config, load_totp_secret
 from .login import LoginError, login
 from .login_guard import LoginStopped, LoginUnanswered
-from .folders import resolve_folder_uid, select_drafts_folder, select_user_folders
+from .folders import folder_tree_ready, resolve_folder_uid, select_drafts_folder, select_user_folders
 from .heal import backfill_bcc, backfill_large_links, prune_buttons
 from .resolve import parse_candidates, resolve_name
 from .scraper import INBOX_WAIT_S, SYNC_LARGE_DOWNLOAD_BUDGET_S, InboxScraper, SyncStop
@@ -319,65 +319,18 @@ def _raise_terminated(signum, _frame) -> None:
     raise SyncTerminated(f"terminated by signal {signum} (caller timeout)")
 
 
-# One more attempt inside the same sync run, for a page that was only slow (2026-11-30 on):
-# agent-browser 0.38.1 ends every eval at a fixed 30 s CDP limit and every open at a fixed
-# 30 s socket read, neither settable from here, and on 2026-12-01 6 of 20 afternoon runs died
-# on one of them while login had worked every time. The browser markers are agent-browser's
-# own stderr as BrowserError quotes it ("stderr=" + its "✗ " error prefix), so page text in
-# a message can never pass for one; anything else, a rejected login above all, ends the run.
-_TRANSIENT_BROWSER_FAILURES = (
-    "stderr=✗ CDP command timed out",
-    "stderr=✗ Failed to read: Resource temporarily unavailable",
-)
-_INBOX_UID_UNRESOLVED = "could not resolve inbox folderUid"
-#: Pause before the second attempt: one TOTP step, so the next login never reuses a code.
-SYNC_RETRY_PAUSE_S = 30.0
-#: Retry only a first attempt that ended within this long: 300 s + the pause + the slowest
-#: whole successful run seen on the node (537 s, 2026-11-26) stays inside the wrapper's 900 s.
-SYNC_RETRY_WITHIN_S = 300.0
-#: The second attempt is cut at this many seconds from the run's start and recorded as failed,
-#: a minute before the wrapper's default 900 s timeout would kill the process.
-SYNC_RETRY_DEADLINE_S = 840.0
 #: The retry phase of failed attachments stops this many seconds after the run started: it
 #: starts no file after that and cuts the one streaming (scraper.RETRY_LARGE_DOWNLOAD_BUDGET_S
 #: per file). Over 14 days to 2026-12-09, 99 % of successful runs ended within 250 s and the
-#: steps after the retry phase took at most 1 s, so 600 s leaves the 840 s deadline above and
-#: the wrapper's 900 s untouched.
+#: steps after the retry phase took at most 1 s, so 600 s leaves the wrapper's 900 s untouched.
 SYNC_RETRY_PHASE_END_S = 600.0
-
-
-class SyncRetryDeadline(SyncStop):
-    """The second attempt ran into SYNC_RETRY_DEADLINE_S; the alarm fires only once."""
-
-
-def _arm_retry_deadline(seconds: float) -> bool:
-    """End the running attempt after ``seconds`` with SyncRetryDeadline (POSIX only)."""
-    if not hasattr(signal, "SIGALRM"):
-        return False
-
-    def _expire(_signum, _frame) -> None:
-        raise SyncRetryDeadline(f"sync retry deadline reached ({seconds:.0f}s left at the retry)")
-
-    signal.signal(signal.SIGALRM, _expire)
-    signal.alarm(max(1, int(seconds)))
-    return True
-
-
-def _transient_sync_failure(error: BaseException) -> bool:
-    """A slow-page failure worth one fresh attempt; never a login rejection, and never once
-    the credentials were submitted (a retry would send them a second time)."""
-    if isinstance(error, BrowserError):
-        return (not error.credentials_submitted
-                and any(marker in str(error) for marker in _TRANSIENT_BROWSER_FAILURES))
-    return (isinstance(error, RuntimeError) and not isinstance(error, LoginError)
-            and str(error).startswith(_INBOX_UID_UNRESOLVED))
 
 
 def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args,
                since_days: int | None, counted: list[int], *,
                retry_until: float | None = None) -> tuple[int, int]:
     """One login-to-backfill pass; ``counted[0]`` grows as folders finish, so the mails a
-    failed attempt already saved stay counted (the next attempt skips them as saved).
+    failed run already saved stay counted (the next run skips them as saved).
     ``retry_until`` (time.monotonic()) ends the failed-attachment retry phase."""
     all_folders = folders == ["all"]
     unread_uids: set[str] = set()
@@ -390,7 +343,7 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
         inbox_wait_s=env_seconds("MAILON_INBOX_WAIT_S", INBOX_WAIT_S),
         unread_uids=unread_uids,
     )
-    logged_in_at = _enter_mailbox(browser, cfg, scraper)
+    logged_in_at = _enter_mailbox(browser, cfg, scraper, tree=folders != ["inbox"])
 
     limit = args.limit if args.limit is not None else cfg.max_mails_per_run
     full_scan = args.full_scan
@@ -442,25 +395,32 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
     prune_buttons(db, PROJECT_ROOT, cfg.attachments_dir)
     backfill_large_links(db, scraper, cfg.mails_dir, PROJECT_ROOT, folder_uids=folder_uids)
     backfill_bcc(db, scraper, PROJECT_ROOT, folder_uids=folder_uids)
-    session_store.save(browser, cfg, logged_in_at)
+    session_store.save(browser, cfg, logged_in_at, scraper.folder_uid or "")
     return retry_ok, retry_fail
 
 
-def _enter_mailbox(browser: AgentBrowser, cfg, scraper: InboxScraper) -> float:
+def _enter_mailbox(browser: AgentBrowser, cfg, scraper: InboxScraper, *, tree: bool = False) -> float:
     """Reach the inbox with the last collection's session, else with one login. Returns its login time.
 
     Inbox uid is resolved unconditionally: cheap, proven, and the sent folder inference (allFolder
     histogram) needs it as the exclusion uid. A reused session must also get an answer from the mail
     list: `list_inbox` reads a refused list as an empty one, which would pass for "no new mail".
+    ``tree``: this collection reads the page's folder tree, so a page that is still loading must have built it.
     """
     # An all-folder walk (a rare backfill) cannot ask that question: its pages always say `result`.
-    logged_in_at = None if scraper.all_folders else session_store.restore(browser, cfg)
-    if logged_in_at is not None:
+    saved = None if scraper.all_folders else session_store.restore(browser, cfg)
+    if saved is not None:
         try:
-            scraper.resolve_inbox_folder_uid()
-            page = scraper.fetch_list_page(1)
+            if saved.slow:  # the rows may take minutes; the list itself answers in seconds or the session is no good
+                scraper.folder_uid = saved.inbox_uid
+                page = scraper.fetch_list_page(1, session_store.SLOW_LIST_S)
+                if tree and not folder_tree_ready(browser):
+                    raise RuntimeError("the page has no folder tree yet")
+            else:
+                scraper.resolve_inbox_folder_uid()
+                page = scraper.fetch_list_page(1)
             if isinstance(page, dict) and page.get("result") is True:
-                return logged_in_at
+                return saved.logged_in_at
             log.warning("the mail list refused the saved session; logging in")
         except (BrowserError, RuntimeError, ValueError) as error:
             log.warning("the saved session did not reach the inbox; logging in: %s", error)
@@ -488,9 +448,8 @@ def _sync_failed(db: StateDB, run_id: int, new_count: int, error: BaseException)
 def cmd_sync(args) -> int:
     """Full sync: log in, save new mails from the requested folders as Markdown.
 
-    A slow-page failure of the first attempt gets one more attempt with a fresh browser
-    (``_transient_sync_failure``); a second failure, or any other failure, ends the run
-    with the same exit code and record as before.
+    A run is one attempt, on a slow page too: the next tick is the retry. Until 2026-12-30 a slow page got a second
+    one, which failed in 8 of 15 runs, took 3 to 9 minutes and cost the slow webmail another login.
     """
     cfg = load_config()
     _setup_logging(cfg.logs_dir)
@@ -512,43 +471,19 @@ def cmd_sync(args) -> int:
         return 2
 
     counted = [0]
-    pause_s = env_seconds("MAILON_SYNC_RETRY_PAUSE_S", SYNC_RETRY_PAUSE_S)
-    within_s = env_seconds("MAILON_SYNC_RETRY_WITHIN_S", SYNC_RETRY_WITHIN_S)
-    deadline_s = env_seconds("MAILON_SYNC_RETRY_DEADLINE_S", SYNC_RETRY_DEADLINE_S)
     retry_until = started + env_seconds("MAILON_SYNC_RETRY_PHASE_END_S", SYNC_RETRY_PHASE_END_S)
-    for attempt in (1, 2):
-        failure: BaseException | None = None
-        browser = _make_browser(cfg)
-        armed = attempt == 2 and _arm_retry_deadline(deadline_s - (time.monotonic() - started))
-        try:
-            retry_ok, retry_fail = _sync_once(browser, cfg, db, folders, args, since_days, counted,
-                                              retry_until=retry_until)
-        except (Exception, SyncStop) as e:  # classified by _sync_failed, as before
-            failure = e
-        finally:
-            if armed:
-                signal.alarm(0)
-        try:
-            browser.close()
-        except SyncTerminated as stopped:  # the caller's timeout still ends with a record
-            failure = failure or stopped
-        if failure is None:
-            break
-        elapsed = time.monotonic() - started
-        if attempt == 1 and _transient_sync_failure(failure):
-            if elapsed > within_s or elapsed + pause_s >= deadline_s:
-                log.warning("sync attempt 1 failed after %.0fs, no time left for a second one "
-                            "(retry budget %.0fs, deadline %.0fs); not retrying: %s",
-                            elapsed, within_s, deadline_s, failure)
-            else:
-                log.warning("sync attempt 1/2 failed on a slow page after %.0fs (%s); "
-                            "retrying once with a fresh browser in %.0fs",
-                            elapsed, failure, pause_s)
-                try:
-                    time.sleep(pause_s)
-                    continue
-                except SyncTerminated as stopped:
-                    failure = stopped
+    failure: BaseException | None = None
+    browser = _make_browser(cfg)
+    try:
+        retry_ok, retry_fail = _sync_once(browser, cfg, db, folders, args, since_days, counted,
+                                          retry_until=retry_until)
+    except (Exception, SyncStop) as e:  # classified by _sync_failed
+        failure = e
+    try:
+        browser.close()
+    except SyncTerminated as stopped:  # the caller's timeout still ends with a record
+        failure = failure or stopped
+    if failure is not None:
         return _sync_failed(db, run_id, counted[0], failure)
 
     new_count = counted[0]
