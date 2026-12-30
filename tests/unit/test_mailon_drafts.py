@@ -47,11 +47,12 @@ def _cmd_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mailon: FakeMailO
     mailon.close = lambda: None  # type: ignore[attr-defined]
     monkeypatch.setattr(mailon_main, "load_config", lambda: SimpleNamespace(
         logs_dir=tmp_path / "logs", state_db_path=tmp_path / "state.db", attachments_dir=tmp_path / "att",
-        mails_dir=tmp_path / "data" / "mails", max_mails_per_run=50, mailon_id="owner@example.invalid"))
+        data_dir=tmp_path, mails_dir=tmp_path / "data" / "mails", max_mails_per_run=50, mailon_id="owner@example.invalid"))
     monkeypatch.setattr(mailon_main, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(mailon_main, "_setup_logging", lambda *_a, **_k: None)
     monkeypatch.setattr(mailon_main, "_make_browser", lambda _cfg: mailon)
     monkeypatch.setattr(mailon_main, "login", lambda *_a: None)
+    monkeypatch.setenv("MAILON_SESSION_MAX_AGE_S", "0")
     monkeypatch.setattr(mailon_main, "resolve_folder_uid", lambda *_a, **_k: SENT)
     monkeypatch.setattr(InboxScraper, "resolve_inbox_folder_uid", lambda self: setattr(self, "folder_uid", INBOX))
     for name in skipped:

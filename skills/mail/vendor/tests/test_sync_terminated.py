@@ -24,6 +24,7 @@ def test_sigterm_during_sync_fails_the_run_and_closes_the_browser(
     class _Cfg:
         logs_dir = tmp_path / "logs"
         state_db_path = tmp_path / "state.db"
+        data_dir = attachments_dir = tmp_path
 
     class _Db:
         def __init__(self, _path) -> None:

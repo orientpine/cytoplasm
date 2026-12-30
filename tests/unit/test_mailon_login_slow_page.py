@@ -93,7 +93,8 @@ class _Config:
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    monkeypatch.setattr(_Config, "data_dir", tmp_path, raising=False)
     fake = _Clock()
     monkeypatch.setattr(login_mod, "time", fake)
     monkeypatch.setattr(login_mod, "seconds_until_next_code", lambda: 25)

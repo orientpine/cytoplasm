@@ -437,6 +437,9 @@ class AgentBrowser:
     def load_state(self, path: Path | str) -> None:
         self._run(["state", "load", str(path)])
 
+    def clear_cookies(self) -> None:
+        self._run(["cookies", "clear"])
+
     # ------------------------------------------------------------- retry
 
     def retry(self, func, tries: int = 3, delay: float = 1.5):

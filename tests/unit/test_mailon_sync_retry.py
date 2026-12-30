@@ -249,21 +249,31 @@ class _SubmittingBrowser:
     def fill(self, _ref, _value) -> None:
         pass
 
+    def eval_json(self, _js: str):
+        raise BrowserError(str(CDP_TIMEOUT), command="eval")
+
     def current_url(self) -> str:
         raise BrowserError(str(CDP_TIMEOUT), command="get")
 
 
-def test_login_marks_a_failure_after_the_submit(monkeypatch) -> None:
-    # Given: a login whose form went out before the page timed out.
+def test_login_marks_a_failure_after_the_submit(tmp_path, monkeypatch) -> None:
+    # Given: a login whose form went out before the page timed out, or before the browser broke.
+    monkeypatch.setenv("MAILON_LOGIN_LEAVE_S", "0")
     monkeypatch.setattr(login_mod, "seconds_until_next_code", lambda: 25)
     monkeypatch.setattr(login_mod, "generate_code", lambda _secret: "000000")
     cfg = SimpleNamespace(login_url="https://webmail.example.invalid/", mailon_id="qa",
-                          mailon_pw="qa", totp_secret="qa")
+                          mailon_pw="qa", totp_secret="qa", data_dir=tmp_path)
+
+    broken = _SubmittingBrowser()
+    broken.current_url = lambda: (_ for _ in ()).throw(BrowserError("gone", command="get"))
 
     # When
-    with pytest.raises(BrowserError) as raised:
+    with pytest.raises(login_mod.LoginUnanswered) as busy:
         login_mod.login(_SubmittingBrowser(), cfg)
+    with pytest.raises(BrowserError) as raised:
+        login_mod.login(broken, cfg)
 
     # Then: the sync can tell it must not log in again.
     assert raised.value.credentials_submitted is True
-    assert mailon_main._transient_sync_failure(raised.value) is False
+    assert not mailon_main._transient_sync_failure(raised.value)
+    assert not mailon_main._transient_sync_failure(busy.value)

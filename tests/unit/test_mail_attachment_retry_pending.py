@@ -98,3 +98,29 @@ def test_recent_window_and_mailon_budget_control_fetches(
         assert state.execute("SELECT attempts FROM download_retries").fetchall() == (
             [(1,)] if expected else []
         )
+
+
+def test_a_stopped_login_spends_no_attempt_and_asks_for_no_second_file(old_state, monkeypatch):
+    # Given: two files to fetch while MailOn refuses to log in (login_guard), as its child says it.
+    import mail_wrapper_read
+
+    with sqlite3.connect(old_state) as source:
+        source.execute("INSERT INTO messages VALUES ('u2','2026-10-15T10:00:00','inbox')")
+        source.execute("INSERT INTO attachments VALUES ('u2','b.pdf',NULL,1792000000,'fail',0,'/a',3)")
+    monkeypatch.setattr(mail_wrapper_read, "_cfg", lambda: {"python": "python", "repo": old_state.parent})
+    monkeypatch.setattr(mail_wrapper_read, "build_subprocess_env", lambda _cfg: {})
+    ran = []
+
+    def run(argv, **_kwargs):
+        ran.append(argv)
+        return syncer.retry.subprocess.CompletedProcess(
+            argv, 1, b"", b"mailon.login_guard.LoginStopped: login stopped: kind=password since=2026-10-19T01:00:00+00:00 (x)")
+
+    monkeypatch.setattr(syncer.retry.subprocess, "run", run)
+    # When: more ticks pass than a file has attempts.
+    for _ in range(syncer.retry.MAX_ATTEMPTS + 1):
+        syncer.sync(client=FakeDrive())
+    # Then: one child per tick, and every attempt is still there for when the login works again.
+    assert len(ran) == syncer.retry.MAX_ATTEMPTS + 1
+    with sqlite3.connect(archive.STATE_DB) as state:
+        assert {row[0] for row in state.execute("SELECT attempts FROM download_retries")} == {0}

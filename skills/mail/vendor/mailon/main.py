@@ -30,10 +30,11 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
-from . import send_lock
+from . import login_guard, send_lock, session_store
 from .browser import AgentBrowser, BrowserError, unique_session_name
 from .config import PROJECT_ROOT, env_seconds, load_config, load_totp_secret
 from .login import LoginError, login
+from .login_guard import LoginStopped, LoginUnanswered
 from .folders import resolve_folder_uid, select_drafts_folder, select_user_folders
 from .heal import backfill_bcc, backfill_large_links, prune_buttons
 from .resolve import parse_candidates, resolve_name
@@ -147,6 +148,13 @@ def cmd_login_only(args) -> int:
         return 2
     finally:
         browser.close()
+
+
+def cmd_login_release(args) -> int:
+    """A person lets the next command log in again after a refusal. Local file only, no login."""
+    released = login_guard.release(load_config().data_dir)
+    print("OK: released" if released else "OK: nothing was stopped")
+    return 0
 
 
 def cmd_probe(args) -> int:
@@ -371,7 +379,6 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
     """One login-to-backfill pass; ``counted[0]`` grows as folders finish, so the mails a
     failed attempt already saved stay counted (the next attempt skips them as saved).
     ``retry_until`` (time.monotonic()) ends the failed-attachment retry phase."""
-    login(browser, cfg)
     all_folders = folders == ["all"]
     unread_uids: set[str] = set()
     scraper = InboxScraper(
@@ -383,9 +390,7 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
         inbox_wait_s=env_seconds("MAILON_INBOX_WAIT_S", INBOX_WAIT_S),
         unread_uids=unread_uids,
     )
-    # Inbox uid is resolved unconditionally: cheap, proven, and the sent
-    # folder inference (allFolder histogram) needs it as the exclusion uid.
-    scraper.resolve_inbox_folder_uid()
+    logged_in_at = _enter_mailbox(browser, cfg, scraper)
 
     limit = args.limit if args.limit is not None else cfg.max_mails_per_run
     full_scan = args.full_scan
@@ -437,7 +442,33 @@ def _sync_once(browser: AgentBrowser, cfg, db: StateDB, folders: list[str], args
     prune_buttons(db, PROJECT_ROOT, cfg.attachments_dir)
     backfill_large_links(db, scraper, cfg.mails_dir, PROJECT_ROOT, folder_uids=folder_uids)
     backfill_bcc(db, scraper, PROJECT_ROOT, folder_uids=folder_uids)
+    session_store.save(browser, cfg, logged_in_at)
     return retry_ok, retry_fail
+
+
+def _enter_mailbox(browser: AgentBrowser, cfg, scraper: InboxScraper) -> float:
+    """Reach the inbox with the last collection's session, else with one login. Returns its login time.
+
+    Inbox uid is resolved unconditionally: cheap, proven, and the sent folder inference (allFolder
+    histogram) needs it as the exclusion uid. A reused session must also get an answer from the mail
+    list: `list_inbox` reads a refused list as an empty one, which would pass for "no new mail".
+    """
+    # An all-folder walk (a rare backfill) cannot ask that question: its pages always say `result`.
+    logged_in_at = None if scraper.all_folders else session_store.restore(browser, cfg)
+    if logged_in_at is not None:
+        try:
+            scraper.resolve_inbox_folder_uid()
+            page = scraper.fetch_list_page(1)
+            if isinstance(page, dict) and page.get("result") is True:
+                return logged_in_at
+            log.warning("the mail list refused the saved session; logging in")
+        except (BrowserError, RuntimeError, ValueError) as error:
+            log.warning("the saved session did not reach the inbox; logging in: %s", error)
+        browser.clear_cookies()
+    login(browser, cfg)
+    logged_in_at = time.time()
+    scraper.resolve_inbox_folder_uid()
+    return logged_in_at
 
 
 def _sync_failed(db: StateDB, run_id: int, new_count: int, error: BaseException) -> int:
@@ -640,9 +671,12 @@ def _send_error_payload(error: BaseException | str) -> dict:
         error_code = error
         stage = "validation" if error == "confirmation_required" else "send"
         retryable = error != "confirmation_required"
+    elif isinstance(error, LoginUnanswered):
+        error_code, stage, retryable = "external_service_error", "authentication", True
+        cause = "login_unanswered"
     elif isinstance(error, LoginError):
         error_code, stage, retryable = "auth_error", "authentication", False
-        cause = "login_failed"
+        cause = "login_stopped" if isinstance(error, LoginStopped) else "login_failed"
     elif isinstance(error, BrowserError) and not isinstance(error, SendSafetyError):
         error_code, stage, retryable = "external_service_error", "provider", True
         cause = "browser_command_failed"
@@ -710,6 +744,7 @@ def cmd_resolve(args) -> int:
                   f"POST={post_count}")
         return 0
     except (LoginError, BrowserError) as error:
+        log.error("resolve failed: %s", error)
         _print_send_error(args.json, error)
         return 2
     finally:
@@ -728,6 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("totp", help="print current TOTP code")
     sub.add_parser("login", help="log in and stop (smoke-test credentials)")
+    sub.add_parser("login-release", help="allow logins again after the webmail refused one (no login)")
     sub.add_parser("probe", help="dump inbox HTML / AX-tree for inspection")
 
     s_sync = sub.add_parser(
@@ -790,6 +826,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_totp(args)
         if args.cmd == "login":
             return cmd_login_only(args)
+        if args.cmd == "login-release":
+            return cmd_login_release(args)
         if args.cmd == "probe":
             return cmd_probe(args)
         if args.cmd == "sync":

@@ -286,7 +286,7 @@ def test_login_form_waits_for_the_page_ready_handler_that_builds_loader():
     assert _form_ready_under_node("{show: function() {}}") == "ready"
 
 
-def test_login_flow_calls_in_order():
+def test_login_flow_calls_in_order(tmp_path):
     """End-to-end login flow with fake browser. Verifies we fill in the right
     order and click submit."""
     from mailon.browser import AgentBrowser
@@ -339,7 +339,7 @@ def test_login_flow_calls_in_order():
         login_url="https://mailon.kr/",
         headless=True,
         max_mails_per_run=0,
-        data_dir=Path("."),
+        data_dir=tmp_path,
         mails_dir=Path("."),
         attachments_dir=Path("."),
         logs_dir=Path("."),
@@ -365,7 +365,7 @@ def test_login_flow_calls_in_order():
     # The form (fields, jQuery, the page's ready handler) was ready before the submit ran
     ready_at = calls.index(("eval_js", login_module._FORM_READY_JS[:50]))
     submit_at = next(i for i, c in enumerate(calls)
-                     if c[0] == "eval_js" and c[1].startswith("typeof login"))
+                     if c[0] == "eval_js" and c[1] == login_module._SUBMIT_JS[:50])
     assert ready_at < submit_at
 
 

@@ -96,6 +96,15 @@ def classify_stderr(stderr: str) -> str:
     return "unclassified"
 
 
+_LOGIN_STOP = re.compile(r"login stopped: kind=(?P<kind>[a-z_]+) since=(?P<since>[0-9T:+-]+)")
+
+
+def login_stop(stderr: str) -> dict[str, str] | None:
+    """Why and since when mailon refuses to log in (its ``login_guard``), or None."""
+    found = _LOGIN_STOP.search(_PAGE_SNIPPET.sub("", stderr))
+    return found.groupdict() if found else None
+
+
 def slow_page_seen(output: str) -> bool:
     """Did this mailon run meet a slow page before it ended (its stdout log and stderr)?"""
     output = _PAGE_SNIPPET.sub("", output)

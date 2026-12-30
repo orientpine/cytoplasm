@@ -131,15 +131,18 @@ def test_wrappers_do_not_write_retired_ledger(relative) -> None:
     )
 
 
-def test_collection_result_retains_weekday_zeroes_without_old_ledger(tmp_path) -> None:
+def test_collection_result_retains_weekday_zeroes_without_old_ledger(tmp_path, monkeypatch) -> None:
     from skills.mail.scripts import mail_sync_watch as sync
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    empty = sync.Collection(True, 0, "2026-10-19T00:10:00")
 
     monday = datetime(2026, 10, 19, 1, tzinfo=UTC)
     for _ in range(6):
-        sync._record_collection(tmp_path, True, 0, "2026-10-19T00:10:00", monday)
+        sync._record_collection(empty, monday)
     state = json.loads((tmp_path / ".local/state/autophagy/mail-sync/collection.json").read_text())
     assert state["zero_weekday_streak"] == 6
-    sync._record_collection(tmp_path, True, 0, "2026-10-19T00:10:00", datetime(2026, 10, 24, 1, tzinfo=UTC))
+    sync._record_collection(empty, datetime(2026, 10, 24, 1, tzinfo=UTC))
     state = json.loads((tmp_path / ".local/state/autophagy/mail-sync/collection.json").read_text())
     assert state["zero_weekday_streak"] == 0
     assert not (tmp_path / ".hermes/watch-failure").exists()

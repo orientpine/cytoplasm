@@ -117,10 +117,12 @@ def tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def run(minutes: int, result: tuple[int, str, str]) -> list[tuple[str, int]]:
         current[:] = [result]
+        monkeypatch.setattr(mail_sync_watch, "_now", lambda: START + timedelta(minutes=minutes))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = mail_sync_watch.main()
-        assert cron_timer_run.deliver(home, job, rc, out.getvalue().strip(), send=_no_post,
+        skipped = cron_timer_run.SCRIPT_SKIP.fullmatch(out.getvalue().strip())  # the runner delivers nothing then
+        assert skipped or cron_timer_run.deliver(home, job, rc, out.getvalue().strip(), send=_no_post,
                                       now=START + timedelta(minutes=minutes)) == ""
         path = fault_inbox.ledger_path(home)
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -140,9 +142,10 @@ def test_a_run_that_met_a_slow_page_waits_the_hour(tick, name: str) -> None:
     assert tick(0, (rc, stdout, stderr)) == []
     # Then: the second one still opens nothing; the slow site is a fault only once it lasts an hour.
     assert tick(10, (rc, stdout, stderr)) == []
-    for minutes in range(20, 60, 10):
+    # The webmail is asked again at 30 and 70 minutes only (the wait doubles).
+    for minutes in range(20, 70, 10):
         assert tick(minutes, (rc, stdout, stderr)) == []
-    assert tick(60, (rc, stdout, stderr)) == [("fault-open", 7)]
+    assert tick(70, (rc, stdout, stderr)) == [("fault-open", 4)]
 
 
 @pytest.mark.parametrize("name", REAL_FAULTS)
@@ -159,4 +162,4 @@ def test_a_healthy_tick_after_a_slow_spell_writes_nothing(tick) -> None:
     tick(0, (rc, stdout, stderr))
     tick(10, (rc, stdout, stderr))
     ok = (0, QUIET + "OK: 0 new mail(s) (retries: 0 recovered, 0 still failing)\n", "")
-    assert tick(20, ok) == []
+    assert tick(20, ok) == [] and tick(30, ok) == []
