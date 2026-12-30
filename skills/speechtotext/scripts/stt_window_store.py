@@ -89,6 +89,15 @@ class WindowStore:
         return target
 
 
+def cache_root(env: Mapping[str, str]) -> Path:
+    return Path(env.get(CACHE_ENV, "").strip() or DEFAULT_CACHE_DIR).expanduser()
+
+
+def finished(env: Mapping[str, str]) -> int:
+    """How many transcribed windows are kept for unfinished recordings: a run that moves on makes this grow."""
+    return sum(1 for _ in cache_root(env).glob("*/window-*.json"))
+
+
 def resolve_store(
     env: Mapping[str, str],
     *,
@@ -99,7 +108,7 @@ def resolve_store(
     asr_fingerprint: str,
 ) -> WindowStore:
     """The store for this recording under this plan, refusing a path inside a checkout."""
-    root = Path(env.get(CACHE_ENV, "").strip() or DEFAULT_CACHE_DIR).expanduser()
+    root = cache_root(env)
     for candidate in (root, *root.parents):
         if (candidate / ".git").exists():
             raise stt_client.SttError(CHECKOUT_NOTICE.format(path=root))

@@ -6,7 +6,8 @@ realtime agent's messages (설계규약 (a)). Everything else follows the watche
 contract: `~/.env.secrets` is loaded by this process (b), every credential is
 handed to the child explicitly (b-2), the repo import goes through the runtime
 root resolver (c), the file name is skill-unique (e), and a recording is marked
-processed only after its ingest succeeded (f).
+processed only after its ingest succeeded (f). One that keeps failing is tried less and
+less often, and after the fifth time the owner is told once (``stt_drive.mark_failed``).
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Protocol, cast
 
@@ -32,6 +34,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 import stt_drive  # noqa: E402
 import stt_media  # noqa: E402
+import stt_window_store  # noqa: E402
 
 _RELEASE_CURRENT: Final = Path("/srv/autophagy-agent-current")
 _MIRROR_CHECKOUT: Final = Path("/srv/autophagy-agents")
@@ -42,6 +45,7 @@ _SECRET_KEYS: Final = (
 _CHILD_TIMEOUT: Final = 21600.0
 
 Runner = Callable[[list[str], dict[str, str]], int]
+Notify = Callable[[str], bool]
 
 
 class DriveLike(Protocol):
@@ -127,8 +131,11 @@ def run_once(
     env: Mapping[str, str],
     runner: Runner,
     now: datetime,
+    notify: Notify = lambda _name: False,
 ) -> dict[str, object]:
-    """One tick: resolve the folder, ingest what is new, mark only what worked."""
+    """One tick: resolve the folder, ingest what is new or due again, mark only what worked."""
+    started = time.monotonic()
+    moment = lambda: now + timedelta(seconds=time.monotonic() - started)  # noqa: E731 — a run may take hours
     folder_id = client.ensure_folder_path(stt_drive.folder_parts(env))
     children = client.list_children(folder_id)
     state_file = stt_drive.state_path(env)
@@ -138,39 +145,91 @@ def run_once(
         "failed": 0,
         "skipped": 0,
     }
+    stt_drive.forget_removed(state_file, frozenset(str(child.get("id", "")) for child in children))
+    windows = stt_window_store.finished(env)
     for audio in stt_drive.pending(children, stt_drive.load_state(state_file)):
+        stt_drive.settle_cut(state_file, audio, now=now, windows=windows)
+        if stt_drive.untold(state_file, audio, now):
+            stt_drive.mark_told(state_file, audio, now=now, sent=notify(audio.name))
+    # The fewest failures first, so one that hangs until the timer kills the run does not hold up the others.
+    for audio in sorted(stt_drive.pending(children, stt_drive.load_state(state_file)),
+                        key=lambda one: stt_drive.attempts(state_file, one)):
+        if stt_drive.waiting(state_file, audio, now):
+            summary["waiting"] = int(cast(int, summary.get("waiting", 0))) + 1
+            continue
         try:
             client.verify_owner_only(audio.file_id)
         except Exception:  # noqa: BLE001 - a shared recording is skipped, never ingested
             summary["skipped"] = int(cast(int, summary["skipped"])) + 1
             print(f"SPEECHTOTEXT-SKIP reason=not-owner-only id={audio.file_id}", file=sys.stderr)
             continue
+        stt_drive.begin(state_file, audio, now=moment(), windows=stt_window_store.finished(env))
         workdir = Path(tempfile.mkdtemp(prefix="stt-drive-"))
         try:
-            local = workdir / audio.name
-            digest = client.download_file(audio.file_id, local)
-            argv = [
-                sys.executable,
-                str(cli_path(env)),
-                "ingest",
-                "--file",
-                str(local),
-                "--label",
-                audio.label,
-            ]
             try:
-                code = runner(argv, child_env(env))
-            finally:
-                _record_manifest(audio, digest, local, env, now)
+                local = workdir / audio.name
+                digest = client.download_file(audio.file_id, local)
+                argv = [
+                    sys.executable,
+                    str(cli_path(env)),
+                    "ingest",
+                    "--file",
+                    str(local),
+                    "--label",
+                    audio.label,
+                ]
+                try:
+                    code = runner(argv, child_env(env))
+                finally:
+                    _record_manifest(audio, digest, local, env, now)
+            except subprocess.TimeoutExpired:
+                stt_drive.settle_cut(state_file, audio, now=moment(), windows=stt_window_store.finished(env))
+                raise
+            except Exception:
+                # A download or a run that broke off still fails the tick; it does not hold up the others in the next.
+                stt_drive.mark_failed(state_file, audio, now=moment())
+                raise
             if code == 0:
                 stt_drive.mark_processed(state_file, audio, now=now, digest=digest)
                 summary["ingested"] = int(cast(int, summary["ingested"])) + 1
             else:
                 summary["failed"] = int(cast(int, summary["failed"])) + 1
                 print(f"SPEECHTOTEXT-INGEST-FAIL rc={code} id={audio.file_id}", file=sys.stderr)
+                if code < 0:  # killed by a signal: a cut like the timer's, not the recording's own failure
+                    stt_drive.settle_cut(state_file, audio, now=moment(), windows=stt_window_store.finished(env))
+                else:
+                    stt_drive.mark_failed(state_file, audio, now=moment())
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
     return summary
+
+
+def _notify(env: Mapping[str, str]) -> Notify:
+    """Tell the owner, by the recording's name, that its quick tries ended and what starts them again."""
+    def send(name: str) -> bool:
+        try:
+            _ = _repo_root(env)
+            from automation.interop import owner_message  # noqa: PLC0415
+            from automation.interop.owner_message import Action, OwnerMessage, Periodic, Ref  # noqa: PLC0415
+            from automation.owner_notice import notify_owner  # noqa: PLC0415 - runtime-root import
+
+            now = datetime.now(UTC)
+            fact = (f"녹음 '{name}' 받아쓰기가 {stt_drive.STOP_AFTER}번 이어서 실패해 자주 다시 하는 것을 멈췄어요. "
+                    "파일을 폴더에 다시 올리면 바로, 아니면 하루에 한 번 다시 해요.")
+            newest = "owner-ko-v6" in getattr(owner_message, "RENDER_VERSIONS", ())
+            return notify_owner(fact, message=OwnerMessage(
+                render_version="owner-ko-v6" if newest else "owner-ko-v1",
+                subject_key="speechtotext-drive-watch", subject="녹음 받아쓰기 멈춤",
+                fact=fact, location=Ref(scope="none"),
+                owner=Action("open", Ref(scope="resource", search=("Drive 녹음 폴더", name)),
+                             "녹음 파일을 확인해 주세요."),
+                agent_next="그대로 두면 하루에 한 번 다시 한다", recovery="not_applicable", detail=Periodic(now, now),
+            ), fault=True)
+        except Exception as error:  # noqa: BLE001 - a notice that cannot be made must not keep the other recordings waiting
+            print(f"SPEECHTOTEXT-NOTICE-FAIL reason={type(error).__name__}", file=sys.stderr)
+            return False
+
+    return send
 
 
 def _record_manifest(
@@ -246,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                 env=os.environ,
                 runner=_default_runner,
                 now=datetime.now(UTC),
+                notify=_notify(os.environ),
             )
         except stt_drive.DriveScanRefused as refusal:
             print(refusal.notice)
