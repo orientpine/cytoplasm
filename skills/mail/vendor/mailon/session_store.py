@@ -47,7 +47,7 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         path.unlink()
-        logged_in_at, url = float(saved["logged_in_at"]), str(saved["url"])
+        logged_in_at, url, cookies = float(saved["logged_in_at"]), str(saved["url"]), list(saved["cookies"])
         usable = (saved["fingerprint"] == fingerprint(cfg, saved["salt"])
                   and 0 <= time.time() - logged_in_at < env_seconds("MAILON_SESSION_MAX_AGE_S", MAX_AGE_S))
     except FileNotFoundError:
@@ -59,7 +59,7 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
         return None
     with tempfile.TemporaryDirectory(dir=cfg.data_dir) as folder:
         state = Path(folder) / "state.json"
-        write_private(state, {"cookies": saved["cookies"], "origins": []})
+        write_private(state, {"cookies": cookies, "origins": []})
         try:
             browser.load_state(state)
             browser.open(url)

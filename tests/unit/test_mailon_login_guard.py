@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import re
 import stat
 import sys
 import types
@@ -132,6 +133,17 @@ def test_a_refusal_stops_every_later_login(cfg: _Cfg, answer: dict, kind: str) -
         login_mod.login(later, cfg)
     # Then: the site is not even opened, and it is still the same stop.
     assert later.opens == 0 and again.value.since == first.value.since
+
+
+@pytest.mark.parametrize("message,locked", [
+    ("Account locked after 5 failed sign-in attempts.\nReset your password to unlock.", True),
+    ("비밀번호를 5회 틀려 계정이 잠겼습니다.", True), ("잠금 처리된 계정입니다.", True),
+    ("You have failed sign-in attempts 3 times.\nYour access will be limited if you fail more than 5 times.", False),
+    ("Your account will be locked after 5 failed attempts.", False), ("5회 틀리면 계정이 잠금됩니다.", False),
+])
+def test_only_a_lock_that_happened_reads_as_locked(message: str, locked: bool) -> None:
+    assert login_mod._LOCKED in login_mod._SUBMIT_JS
+    assert bool(re.search(login_mod._LOCKED, message, re.I)) is locked
 
 
 def test_an_expired_password_is_not_a_login(cfg: _Cfg) -> None:
@@ -368,6 +380,12 @@ def test_an_expired_or_mute_session_costs_exactly_one_login(cfg: _Cfg) -> None:
     _collect_once(cfg, _Session(OK))
     assert _collect_once(cfg, _Session(OK, valid=False)) == 1
     assert _collect_once(cfg, _Session(OK), alive=False) == 1
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"logged_in_at": 1, "url": "u", "salt": "s", "fingerprint": "f"}'])
+def test_a_broken_session_file_costs_one_login(cfg: _Cfg, text: str) -> None:
+    (cfg.data_dir / session_store.SESSION_NAME).write_text(text)
+    assert _collect_once(cfg, _Session(OK)) == 1
 
 
 def test_a_collection_that_fails_leaves_no_session_behind(cfg: _Cfg) -> None:

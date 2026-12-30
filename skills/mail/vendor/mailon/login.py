@@ -263,6 +263,8 @@ def _open_login_page(browser: AgentBrowser, cfg: Config) -> None:
             time.sleep(_OPEN_RETRY_DELAY_SECONDS)
 
 
+#: The account is locked now. A warning that a lock is coming is not: a refused OTP must keep its retry.
+_LOCKED = "account (is )?locked|잠겼|잠겨|잠긴|잠금 ?(처리|상태|되었|됐)"
 # Submit by calling the page's own login() JS function - this bypasses any visual overlay (popups)
 # that might be blocking the click. The page's integratedLogin.js (read 2026-12-29) first asks
 # /rsa.json for a key, then posts to /integrated/login and gets JSON: `result` false is a refusal,
@@ -281,14 +283,15 @@ _SUBMIT_JS = """(() => {
       seen.sent = true;
       xhr.done((data) => {
         const d = data || {};
-        seen.answer = {status: 200, ok: !!d.result, field: String(d.tf), email: !!d.auth_email,
-                       locked: /locked|\uc7a0\uae08|\uc7a0\uacbc|\uc7a0\uae40/i.test(String(d.msg))};
+        const judged = d.result === true || d.result === false || d.tf !== undefined;
+        seen.answer = {status: 200, failed: !judged, ok: !!d.result, field: String(d.tf), email: !!d.auth_email,
+                       locked: /__LOCKED__/i.test(String(d.msg))};
       }).fail((failed) => { seen.answer = {status: failed.status, failed: true}; });
     }
   });
   login();
   return 'ok';
-})()"""
+})()""".replace("__LOCKED__", _LOCKED)
 _ANSWER_JS = "JSON.stringify(window.__mailonLogin || null)"
 
 _REFUSED_FIELD = {"0": "password", "1": "email_code", "2": "otp"}
