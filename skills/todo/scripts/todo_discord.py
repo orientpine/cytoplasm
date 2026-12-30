@@ -1,16 +1,12 @@
-"""Minimal Discord transport used by todo approval producer and watcher."""
+"""Discord calls of the todo approval producer and watcher, over the shared approval transport (it waits out a 429)."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from typing import Final, TypeAlias
+from typing import TypeAlias
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 
 JsonValue: TypeAlias = None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
-_API: Final = "https://discord.com/api/v10"
-_USER_AGENT: Final = "DiscordBot (https://github.com/orientpine/autophagy-agents, 0)"
 
 
 class TodoDiscordError(RuntimeError):
@@ -27,23 +23,11 @@ class TodoDiscordTransport:
         path: str,
         payload: dict[str, JsonValue] | None = None,
     ) -> JsonValue:
-        from automation.notice_bot import resolve_token
+        from automation.interop.reaction_approval import DiscordTransport
 
-        request = Request(
-            f"{_API}{path}",
-            data=None if payload is None else json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bot {resolve_token(self.token)}",
-                "Content-Type": "application/json",
-                "User-Agent": _USER_AGENT,
-            },
-            method=method,
-        )
-        with urlopen(request, timeout=30) as response:  # noqa: S310 - fixed Discord HTTPS API
-            body = response.read().decode("utf-8")
         try:
-            return json.loads(body) if body else None
-        except json.JSONDecodeError as error:
+            return DiscordTransport(self.token, "").api(method, path, payload)
+        except ValueError as error:
             raise TodoDiscordError("Discord response is not JSON") from error
 
     def post_message(self, channel_id: str, content: str) -> str:

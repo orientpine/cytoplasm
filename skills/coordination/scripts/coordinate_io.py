@@ -14,10 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
-API = "https://discord.com/api/v10"
-USER_AGENT = "DiscordBot (https://github.com/orientpine/autophagy-agents, 0)"
 POLL_SECONDS = 3.0
 GWS_TIMEOUT_S = 120
 _LIVE_CALENDAR_SCRIPTS: Final = "/srv/autophagy-skills/live/calendar/scripts"
@@ -94,20 +91,14 @@ def discord_bot_token() -> str:
 
 
 def api(method: str, path: str, payload: dict | None = None) -> Any:
+    """One Discord call over the shared approval transport, which waits as long as a 429 asks and gives up after three."""
     token = discord_bot_token()
-    request = Request(
-        f"{API}{path}",
-        data=None if payload is None else json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bot {token}",
-            "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
-        },
-        method=method,
-    )
-    with urlopen(request, timeout=30) as response:  # noqa: S310
-        body = response.read().decode("utf-8")
-    return json.loads(body) if body else None
+    from automation.interop.reaction_approval import DiscordTransport
+
+    try:
+        return DiscordTransport(token, "").api(method, path, payload)
+    except ValueError as error:  # one of the errors the approval code expects from a call that got no usable answer
+        raise CoordinationError("Discord 응답을 읽을 수 없습니다", 3) from error
 
 
 def team_channel_id() -> str:
