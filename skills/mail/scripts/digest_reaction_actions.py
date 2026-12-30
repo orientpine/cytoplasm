@@ -39,7 +39,9 @@ the work and marked done after it (state after success). A failure before anythi
 reached the thread is retried on later ticks up to ``MAX_ATTEMPTS``; a body post that
 failed after some parts were already posted is not retried, so the owner never sees
 the same text twice. The claim is one SQLite ``BEGIN IMMEDIATE``, so the event path and
-the scan racing on the same press still run it once. When the last allowed attempt
+the scan racing on the same press still run it once. A ✍️ met by a resting model (a limit, a
+refused login) goes to ``waiting``: no try is spent, the thread is told once that the draft
+follows, and the scan writes it when the rest is over. When the last allowed attempt
 fails, the thread is told so instead of going quiet.
 """
 from __future__ import annotations
@@ -56,6 +58,7 @@ import mail_contacts
 import triage_confirm
 import triage_core
 import triage_gate
+import triage_llm
 import triage_store
 import triage_transport
 
@@ -78,6 +81,9 @@ DRAFT_INSTRUCTION: Final = (
 #: Said under the card when the reply needs the owner's answer first — no draft, no card.
 QUESTION_HEAD: Final = "✍️ **회신을 쓰기 전에 정해 주실 것이 있습니다**"
 _URL: Final = re.compile(r"\burl=(\S+)")
+DRAFT_WAIT: Final = (
+    "⏳ 지금은 모델이 쉬는 중이라 회신 초안을 바로 못 써요. 풀리면 저절로 써서 여기에 올릴게요. 다시 누르지 않아도 돼요."
+)
 DRAFT_ACK: Final = (
     "✍️ 회신 초안을 쓰고 있습니다 — 1분쯤 걸려요. 다 쓰면 이 스레드에 미리보기와 승인 카드를 올립니다."
 )
@@ -352,7 +358,7 @@ def post_question(card: dict, questions: tuple[str, ...]) -> None:
                            reply_to=message_id)
 
 
-def _write_draft(card: dict, attempt: int = 1) -> str:
+def _write_draft(card: dict, first: bool = True) -> str:
     """Draft through the owner-instruction path, under the reply-request lock."""
     import fcntl
 
@@ -366,7 +372,7 @@ def _write_draft(card: dict, attempt: int = 1) -> str:
         fcntl.flock(lock, fcntl.LOCK_EX)
         existed = triage_gate.has_draft_for(uid)
         if not existed:
-            if attempt == 1:  # the model call takes a while — say it started, once
+            if first:  # the model call takes a while — say it started, once
                 triage_confirm.post_in(target, DRAFT_ACK)
             triage_cli.cmd_draft(argparse.Namespace(
                 uid=uid, instruction=DRAFT_INSTRUCTION, attachment=[], no_post=False,
@@ -386,9 +392,17 @@ def _write_draft(card: dict, attempt: int = 1) -> str:
     return "done"
 
 
-def _run(action: str, card: dict, attempt: int) -> str:
+def _draft_waits(card: dict) -> None:
+    """The model makes no call now: say once that the draft follows by itself (best-effort)."""
+    try:
+        triage_confirm.post_in(_mail_thread(card, str(card.get("subject") or ""))["thread_id"], DRAFT_WAIT)
+    except Exception as error:  # noqa: BLE001 — the notice must never fail the tick
+        print(f"DIGEST-REACTION-NOTICE-FAIL action=draft err={type(error).__name__}", file=sys.stderr)
+
+
+def _run(action: str, card: dict, first: bool) -> str:
     if action == "draft":
-        return _write_draft(card, attempt)
+        return _write_draft(card, first)
     return _show_body(card)
 
 
@@ -410,8 +424,9 @@ def _gave_up(card: dict, action: str) -> None:
 def act_on(card: dict, message: dict, owner: str, db) -> int:
     """The scan's path: run each new owner reaction ``message`` shows. An action that ran, runs or gave up on
     this card is not asked about again, so an old press costs no read on every pass."""
+    due = ("", "retry") if triage_llm.resting() else ("", "retry", "waiting")
     closed = frozenset(action for action in ACTION_BY_EMOJI.values()
-                       if triage_store.digest_action_status(db, str(card["message_id"]), action) not in ("", "retry"))
+                       if triage_store.digest_action_status(db, str(card["message_id"]), action) not in due)
     try:
         pressed = _owner_reactions(card, message, owner, skip=closed)
     except Exception as error:  # noqa: BLE001 — one card's read never stops the others
@@ -432,7 +447,12 @@ def _act(card: dict, actions: list[str], db, *, pressed: str = "") -> int:
     """
     ran = 0
     for action in actions:
-        stamp = triage_core.utc_now()
+        stamp, message_id = triage_core.utc_now(), str(card["message_id"])
+        if action == "draft" and not triage_gate.has_draft_for(str(card["uid"])) and triage_llm.resting():
+            if triage_store.defer_digest_action(db, message_id, action, stamp):
+                _draft_waits(card)
+            if triage_store.digest_action_status(db, message_id, action) == "waiting":
+                continue  # no call would go out: the scan takes the press up when the rest is over
         attempt = triage_store.claim_digest_action(
             db, str(card["message_id"]), action, stamp, max_attempts=MAX_ATTEMPTS,
         )
@@ -440,16 +460,24 @@ def _act(card: dict, actions: list[str], db, *, pressed: str = "") -> int:
             if pressed == action and _relink(card, action):
                 print(f"DIGEST-REACTION action={action} item={card['item_no']} status=relinked")
             continue
+        # Only this run changes its row now, so this read cannot race with the scan or the gateway.
+        told = triage_store.digest_action_status(db, message_id, action) == "resumed"
         try:
-            status = _run(action, card, attempt)
+            status = _run(action, card, attempt == 1 and not told)
         except Exception as error:  # noqa: BLE001 — retried on a later tick, capped
+            if action == "draft" and triage_llm.resting():
+                # The model company just said "limit" or refused the login: nothing wrong with this card, no try spent.
+                triage_store.finish_digest_action(
+                    db, message_id, action, "waiting", triage_core.utc_now(), counted=False)
+                if not told:
+                    _draft_waits(card)
+                continue
+            last = attempt >= MAX_ATTEMPTS
             triage_store.finish_digest_action(
-                db, str(card["message_id"]), action,
-                "gave-up" if attempt >= MAX_ATTEMPTS else "retry", triage_core.utc_now(),
-            )
+                db, message_id, action, "gave-up" if last else "retry", triage_core.utc_now())
             print(f"DIGEST-REACTION-FAIL action={action} msg={card['message_id']} "
                   f"err={triage_core.redact(str(error))[:160]}", file=sys.stderr)
-            if attempt >= MAX_ATTEMPTS:
+            if last:
                 _gave_up(card, action)
             continue
         triage_store.finish_digest_action(

@@ -62,6 +62,16 @@ def _codex_module() -> ModuleType:
     return codex_llm
 
 
+def resting() -> str:
+    """Why the shared route makes no call now (a limit, a refused login), or ``""``; an older runtime has no such rest."""
+    try:
+        _codex_module()
+        from automation import model_rest
+    except (LlmUnavailableError, ImportError):
+        return ""
+    return model_rest.resting(Path.home())
+
+
 def codex_model() -> str:
     """The requested-model label: the account's Hermes config picks the model."""
     return _codex_module().CONFIGURED_MODEL

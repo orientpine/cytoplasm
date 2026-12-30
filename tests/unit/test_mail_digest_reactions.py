@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -27,6 +27,7 @@ import triage_cli  # noqa: E402
 import triage_confirm  # noqa: E402
 import triage_core  # noqa: E402
 import triage_digest  # noqa: E402
+import triage_gate  # noqa: E402
 import triage_llm  # noqa: E402
 import triage_mode  # noqa: E402
 import triage_pipeline  # noqa: E402
@@ -339,6 +340,98 @@ def test_a_press_heard_by_the_gateway_runs_that_card_once_and_the_tick_does_not_
     assert actions.run_card(CARD, now=_NOW) == 0
     assert scan.run(now=_NOW) == 0
     assert len(OPENED) == 1 and len(posted) == 3  # link line, text + attachments, once
+
+
+@pytest.mark.parametrize("pressed_during_the_rest", [True, False])
+def test_a_draft_outlives_every_limit_and_the_thread_hears_of_it_once(
+    db: Path, monkeypatch: pytest.MonkeyPatch, pressed_during_the_rest: bool,
+) -> None:
+    from automation import model_rest
+
+    posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT], actions.DRAFT_EMOJI: [BOT, OWNER]})
+    limited, calls, drafts = [True], [], []
+
+    def draft(_args: argparse.Namespace) -> int:  # the real _write_draft runs; only the model's part is made up
+        calls.append(1)
+        if limited[0]:
+            model_rest.note(db.parent, "limit")
+            raise triage_llm.LlmUnavailableError("limit")
+        drafts.append({"id": "d-1", "to": "a@example.invalid", "subject": "Re", "body": "네"})
+        return 0
+
+    monkeypatch.setattr(triage_cli, "cmd_draft", draft)
+    monkeypatch.setattr(triage_gate, "has_draft_for", lambda _uid: bool(drafts))
+    monkeypatch.setattr(actions, "_pending_draft", lambda _uid: drafts[0])
+    monkeypatch.setattr(actions, "_gave_up", lambda *_a: pytest.fail("gave up over a limit"))
+    monkeypatch.setattr(triage_llm.Path, "home", lambda: db.parent)
+    if pressed_during_the_rest:
+        model_rest.note(db.parent, "limit")
+    for hour in range(6):
+        for second in (0, 20, 40):
+            assert scan.run(now=_NOW + timedelta(hours=hour, seconds=second)) == 0
+        model_rest.clear(db.parent)  # the rest is over, the limit is not
+    limited[0] = False
+
+    assert scan.run(now=_NOW + timedelta(hours=7)) == 1
+    assert scan.run(now=_NOW + timedelta(hours=8)) == 0
+    said = [body for _channel, body in posted if body in (actions.DRAFT_ACK, actions.DRAFT_WAIT)]
+    assert said == ([] if pressed_during_the_rest else [actions.DRAFT_ACK]) + [actions.DRAFT_WAIT]
+    assert len(calls) == (6 if pressed_during_the_rest else 7) and len(drafts) == 1
+
+
+def test_a_limit_after_a_busy_relay_is_told_too(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from automation import model_rest
+
+    posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT], actions.DRAFT_EMOJI: [BOT, OWNER]})
+    causes = iter(["busy", "limit", "limit"])
+
+    def draft(_args: argparse.Namespace) -> int:
+        if next(causes) == "limit":
+            model_rest.note(db.parent, "limit")
+        raise triage_llm.LlmUnavailableError("no answer")
+
+    monkeypatch.setattr(triage_cli, "cmd_draft", draft)
+    monkeypatch.setattr(triage_gate, "has_draft_for", lambda _uid: False)
+    monkeypatch.setattr(triage_llm.Path, "home", lambda: db.parent)
+    for minutes in range(3):
+        scan.run(now=_NOW + timedelta(minutes=minutes))
+        model_rest.clear(db.parent)
+    said = [body for _channel, body in posted if body in (actions.DRAFT_ACK, actions.DRAFT_WAIT)]
+    assert said == [actions.DRAFT_ACK, actions.DRAFT_WAIT]
+    assert triage_store.digest_action_status(db, CARD, "draft") == "waiting"
+
+
+def test_the_gateway_and_the_scan_defer_the_same_press_once(db: Path) -> None:
+    assert triage_store.defer_digest_action(db, CARD, "draft", "t1")
+    assert not triage_store.defer_digest_action(db, CARD, "draft", "t2")
+    assert triage_store.claim_digest_action(db, CARD, "draft", "t3", max_attempts=3) == 1
+    assert triage_store.claim_digest_action(db, CARD, "draft", "t4", max_attempts=3) == 0
+    assert not triage_store.defer_digest_action(db, CARD, "draft", "t5")  # it runs
+    assert triage_store.digest_action_status(db, CARD, "draft") == "resumed"
+    triage_store.finish_digest_action(db, CARD, "draft", "done", "t6")
+    assert not triage_store.defer_digest_action(db, CARD, "draft", "t7")
+
+
+def test_a_draft_that_exists_is_shown_at_once_also_while_the_model_rests(
+    db: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from automation import model_rest
+
+    posted = _discord(monkeypatch, {actions.BODY_EMOJI: [BOT], actions.DRAFT_EMOJI: [BOT, OWNER]})
+    draft = {"id": "d-1", "to": "a@example.invalid", "subject": "Re", "body": "네"}
+    monkeypatch.setattr(triage_cli, "cmd_draft", lambda _args: pytest.fail("asked the model"))
+    monkeypatch.setattr(triage_gate, "has_draft_for", lambda _uid: True)
+    monkeypatch.setattr(actions, "_pending_draft", lambda _uid: draft)
+    monkeypatch.setattr(triage_llm.Path, "home", lambda: db.parent)
+    model_rest.note(db.parent, "limit")
+
+    assert actions.run_card(CARD, now=_NOW, pressed="draft") == 1
+    assert any("회신 초안이 이미 있습니다" in body for _channel, body in posted)
+    relinked: list[str] = []
+    monkeypatch.setattr(actions, "_relink", lambda _card, action: relinked.append(action) or True)
+    actions.run_card(CARD, now=_NOW, pressed="draft")  # pressed again: the link once more, as without a rest
+    assert relinked == ["draft"]
+    assert actions.DRAFT_WAIT not in [body for _channel, body in posted]
 
 
 def test_a_press_on_a_message_that_is_not_a_digest_card_reads_nothing(

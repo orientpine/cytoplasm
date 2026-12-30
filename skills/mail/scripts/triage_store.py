@@ -382,8 +382,9 @@ def claim_digest_action(
 
     Non-zero only for a first run or a capped retry.
 
-    A row in any state but ``retry`` (``running``, ``done``, ``partial``, ``gave-up``)
-    refuses the claim, so a reaction seen on every tick acts exactly once.
+    A row in any state but ``retry`` and ``waiting`` (``running``, ``resumed``, ``done``, ``partial``, ``gave-up``)
+    refuses the claim, so a reaction seen on every tick acts exactly once. A run claimed out of ``waiting`` is
+    ``resumed``, not ``running``: its thread was already told (``defer_digest_action``).
     """
     with _connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -398,11 +399,11 @@ def claim_digest_action(
                     (message_id, action, now),
                 )
                 claimed = 1
-            elif str(row[0]) == "retry" and int(row[1]) < max_attempts:
+            elif str(row[0]) in ("retry", "waiting") and int(row[1]) < max_attempts:
                 connection.execute(
-                    "UPDATE digest_actions SET status = 'running', attempts = attempts + 1, "
+                    "UPDATE digest_actions SET status = ?, attempts = attempts + 1, "
                     "updated_at = ? WHERE message_id = ? AND action = ?",
-                    (now, message_id, action),
+                    ("resumed" if str(row[0]) == "waiting" else "running", now, message_id, action),
                 )
                 claimed = int(row[1]) + 1
             else:
@@ -414,15 +415,26 @@ def claim_digest_action(
     return claimed
 
 
+def defer_digest_action(db_path: Path, message_id: str, action: str, now: str) -> bool:
+    """Put a run nobody started (or a retry) to ``waiting``; True for the one caller that did, who tells the thread."""
+    with _connect(db_path) as connection:
+        done = connection.execute(
+            "INSERT INTO digest_actions VALUES (?, ?, 'waiting', 0, ?) ON CONFLICT(message_id, action) "
+            "DO UPDATE SET status = 'waiting', updated_at = excluded.updated_at WHERE digest_actions.status = 'retry'",
+            (message_id, action, now),
+        )
+        return done.rowcount == 1
+
+
 def finish_digest_action(
-    db_path: Path, message_id: str, action: str, status: str, now: str,
+    db_path: Path, message_id: str, action: str, status: str, now: str, *, counted: bool = True,
 ) -> None:
-    """Record a claimed run's outcome (``done``, ``partial`` or ``retry``)."""
+    """Record a claimed run's outcome (``done``, ``partial``, ``retry`` or ``waiting``); ``counted=False`` gives the try back."""
     with _connect(db_path) as connection:
         connection.execute(
-            "UPDATE digest_actions SET status = ?, updated_at = ? "
+            "UPDATE digest_actions SET status = ?, updated_at = ?, attempts = attempts - ? "
             "WHERE message_id = ? AND action = ?",
-            (status, now, message_id, action),
+            (status, now, 0 if counted else 1, message_id, action),
         )
 
 
