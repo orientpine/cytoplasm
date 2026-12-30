@@ -39,7 +39,10 @@ checkout_mirror_verdict() { # checkout_mirror_verdict <checkout-path>
   if ! git -C "$checkout" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
     echo "mirror-ahead"; return 1
   fi
-  remote="$(timeout 20 git -C "$checkout" ls-remote origin refs/heads/main 2>/dev/null | awk '{print $1}')"
+  # A caller that read origin/main in this same tick hands it in; everyone else asks the remote.
+  remote="${CHECKOUT_MIRROR_ORIGIN_SHA:-}"
+  [[ -n "$remote" ]] ||
+    remote="$(timeout 20 git -C "$checkout" ls-remote origin refs/heads/main 2>/dev/null | awk '{print $1}')"
   if [[ -z "$remote" ]]; then
     echo "mirror-unknown-remote"; return 1
   fi

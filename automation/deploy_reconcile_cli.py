@@ -39,6 +39,7 @@ from automation.hermes_gateways import stopped_in_receipt
 from automation.node_config import load_node_config
 from automation.node_config_state import unconfigured_reason
 from automation.owner_notice import notify_owner
+from automation.remote_listing import RemoteListing
 from automation.release_rollback import (
     Command,
     ReleaseEffects,
@@ -57,6 +58,8 @@ CONVERGE_HELPER: Final = "/usr/local/libexec/autophagy-converge-origin-main"
 _NODE_CONFIG: Final = load_node_config()
 MIRROR: Final = _NODE_CONFIG.deploy_checkout
 RELEASE_POINTER: Final = _NODE_CONFIG.release_current
+#: Every read of the remote in one tick goes through here, so the same refs are listed once.
+_REMOTE: Final = RemoteListing()
 UPDATE_CHANNEL_STATE: Final = (
     _NODE_CONFIG.private_root / "deploy-reconcile" / "update-channel.json"
 )
@@ -123,6 +126,7 @@ def candidate_update_sha(update_channel: str | None = None) -> str:
         MIRROR,
         remote_url=update_channel,
         floor_path=RELEASE_FLOOR,
+        runner=_REMOTE,
     )
     observe_stale_trust_key(_stale_trust_key(update, update_channel))
     return update.commit_sha
@@ -131,7 +135,7 @@ def candidate_update_sha(update_channel: str | None = None) -> str:
 def _stale_trust_key(update: TrustedUpdate, update_channel: str | None) -> StaleTrustKey | None:
     """Observation only: a remote we cannot read again this tick is no warning and no block."""
     try:
-        return find_stale_trust_key(MIRROR, update, remote_url=update_channel)
+        return find_stale_trust_key(MIRROR, update, runner=_REMOTE, remote_url=update_channel)
     except UpdateTrustError as error:
         print(f"[deploy-reconcile] UPDATE-TRUST-STALE-UNKNOWN {error}", file=sys.stderr)
         return None
@@ -215,7 +219,8 @@ def mirror_verdict(
 ) -> str:
     """The shared shell verdict for the checkout, or "" when it could not be taken."""
     return probe_mirror_verdict(
-        mirror, probe, update_channel=update_channel, run=_run, timeout=_VERDICT_TIMEOUT
+        mirror, probe, update_channel=update_channel, run=_run, timeout=_VERDICT_TIMEOUT,
+        origin_main=_REMOTE.main_sha(),
     )
 
 
@@ -270,6 +275,7 @@ def main() -> int:
     if unset is not None:
         print(f"[deploy-reconcile] NODE-CONFIG-UNSET {unset}", file=sys.stderr)
         return 1
+    _REMOTE.forget()
     update_channel = roster_update_channel()
     try:
         target_sha = (
@@ -302,7 +308,7 @@ def main() -> int:
     state = load_state(DEFAULT_STATE_PATH)
     current_sha = current_release_sha()
     backlog = observe_release_backlog(
-        MIRROR, target_sha, update_channel=update_channel, mirror_state=_mirror_state
+        MIRROR, target_sha, update_channel=update_channel, mirror_state=_mirror_state, runner=_REMOTE
     )
     updated = reconcile_tick(
         state,

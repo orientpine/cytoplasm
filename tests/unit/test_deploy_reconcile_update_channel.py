@@ -43,7 +43,7 @@ def test_candidate_update_sha_when_channel_is_null_uses_the_signature_only_resol
 ) -> None:
     observed: list[tuple[Path, str | None, Path]] = []
 
-    def resolve(mirror: Path, *, remote_url: str | None, floor_path: Path) -> TrustedUpdate:
+    def resolve(mirror: Path, *, remote_url: str | None, floor_path: Path, runner: object) -> TrustedUpdate:
         observed.append((mirror, remote_url, floor_path))
         return TrustedUpdate(tag="v1.0.0", commit_sha="c" * 40)
 
@@ -63,7 +63,7 @@ def test_candidate_update_sha_when_channel_is_set_passes_the_roster_override(
     channel = "https://updates.example.invalid/autophagy.git"
     observed: list[tuple[str | None, Path]] = []
 
-    def resolve(_mirror: Path, *, remote_url: str | None, floor_path: Path) -> TrustedUpdate:
+    def resolve(_mirror: Path, *, remote_url: str | None, floor_path: Path, runner: object) -> TrustedUpdate:
         observed.append((remote_url, floor_path))
         return TrustedUpdate(tag="v2.0.0", commit_sha="d" * 40)
 
