@@ -520,10 +520,10 @@ class InboxScraper:
 
     # ------------------------------------------------------ list API
 
-    def fetch_list_page(self, page: int) -> dict:
+    def fetch_list_page(self, page: int, timeout_s: int | None = None) -> dict:
         """Call POST /mail/list_async.json for one page of the inbox.
 
-        Returns the parsed JSON response.
+        Returns the parsed JSON response. ``timeout_s`` bounds the wait for it (else the browser's own).
         """
         assert self.folder_uid, "call resolve_inbox_folder_uid() first"
         if self.all_folders:
@@ -564,7 +564,7 @@ class InboxScraper:
             "   return await r.text();"
             "})()"
         )
-        raw = self.browser.eval_js(js).strip()
+        raw = (self.browser.eval_js(js) if timeout_s is None else self.browser.eval_js(js, timeout_s)).strip()
         if raw.startswith('"') and raw.endswith('"'):
             raw = json.loads(raw)
         return json.loads(raw)

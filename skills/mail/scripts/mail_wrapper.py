@@ -61,6 +61,7 @@ from mail_wrapper_read import (
     mask_value,
     run_mailon,
     slow_page_seen,
+    webmail_answered,
 )
 
 
@@ -81,7 +82,7 @@ def _error(command: str, error_code: str, guidance: str, **extra) -> int:
     return _emit(payload, WRAPPER_EXIT[error_code])
 
 
-def _mailon_failure(command: str, rc: int, stderr: str, *, slow: bool = False, **extra) -> int:
+def _mailon_failure(command: str, rc: int, stderr: str, *, slow: bool = False, answered: bool = False, **extra) -> int:
     detail = {
         "mailon_exit_code": rc,
         "mailon_exit_meaning": MAILON_INTERFACE["exit_codes"].get(rc, "unknown"),
@@ -95,6 +96,8 @@ def _mailon_failure(command: str, rc: int, stderr: str, *, slow: bool = False, *
         detail["login_stop"] = stopped
     if slow:  # the run met a slow page before it failed (only `list --sync` reads its output)
         detail["slow_page_seen"] = True
+    if answered:  # the webmail was slow, not down: mail-sync-watch asks again sooner
+        detail["webmail_answered"] = True
     if rc == 2:
         # exit 2 folds auth and browser failures together; the signature splits them.
         return _error(command, *classify_exit_two(detail["failure_signature"], slow), **detail)
@@ -133,9 +136,9 @@ def cmd_list(args) -> int:
             return _error("list", "timeout", "다른 기관메일 수집이 아직 진행 중(수집 잠금). 잠시 뒤 다시.")
         with held:
             rc, out, err = run_mailon(cfg, sync_argv)
-        slow = slow_page_seen(f"{out}\n{err}")
+        slow, answered = slow_page_seen(f"{out}\n{err}"), webmail_answered(out, err)
         if rc in (1, 2, 10, 11, -6, -7):
-            return _mailon_failure("list", rc, err, slow=slow)
+            return _mailon_failure("list", rc, err, slow=slow, answered=answered)
         sync_info = {"exit_code": rc,
                      "meaning": MAILON_INTERFACE["exit_codes"].get(rc, "unknown")}
         if rc == 0:
@@ -149,6 +152,8 @@ def cmd_list(args) -> int:
                              note=SYNC_FALLBACK_NOTE)
             if slow:  # mail-sync-watch reads it as the slow site (classify_exit_two)
                 sync_info["slow_page_seen"] = True
+            if answered:
+                sync_info["webmail_answered"] = True
     if args.all_folders:
         # The drafts box is the owner's unsent mail: read only through --drafts, never by triage or the digest.
         where, params = "COALESCE(folder, '') != ?", ("drafts",)

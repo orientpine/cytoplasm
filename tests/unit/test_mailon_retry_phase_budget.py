@@ -214,8 +214,7 @@ def test_the_sync_passes_the_retry_phase_deadline_from_the_run_start(tmp_path, m
     assert mailon_main.cmd_sync(args) == 0
     after = time.monotonic()
 
-    # Then: the retry phase ends SYNC_RETRY_PHASE_END_S after the run started, before the
-    # second attempt's deadline and so inside the wrapper's 900 s.
+    # Then: the retry phase ends SYNC_RETRY_PHASE_END_S after the run started, inside the wrapper's 900 s.
     end_s = mailon_main.SYNC_RETRY_PHASE_END_S
     assert before + end_s <= seen[0] <= after + end_s
-    assert end_s < mailon_main.SYNC_RETRY_DEADLINE_S
+    assert end_s < 900

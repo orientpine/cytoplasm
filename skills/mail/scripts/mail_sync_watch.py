@@ -24,9 +24,13 @@ to the wrapper it runs (``MAIL_SYNC_LOCK_FD``) instead of waiting on itself.
 2026-12-29: a login the webmail refused stops every login on the mailon side (``login_guard``: the
 page locks an account after a few failures), and this watcher tells the owner once, in his words.
 Ticks after that say ``CRON-TIMER-SKIP``, so the open fault stays open, until the login settings
-change or a person runs ``mail_wrapper.py login-release``. A webmail that is down or slow is asked
-again after 10, 20, 40, 80, then every 120 minutes, and every 10 again once a collection works. So is
-a collection that broke after its login: each new try costs another login.
+change or a person runs ``mail_wrapper.py login-release``. A webmail that is down is asked
+again after 10, 20, 40, 80, then every 120 minutes, and every 10 again once a collection works.
+
+2026-12-30: a slow webmail is not a dead one. When it answered in the failed run (the login fields were there,
+or the kept session opened), the wait stops growing at 30 minutes, at 20 from 09:00 to 19:00 KST.
+A run is one attempt; the next tick is the retry. Failures that go on for an hour open a fault, once
+(``cron_timer_run.SLOW_SITE_OPEN_AFTER``).
 """
 from __future__ import annotations
 
@@ -64,6 +68,9 @@ NOW_WAIT_SECONDS: Final = 1500
 KST: Final = timezone(timedelta(hours=9))
 RETRY_FIRST: Final = timedelta(minutes=10)
 RETRY_MAX: Final = timedelta(hours=2)
+#: The same for a webmail that answers but is slow, and between 09:00 and 19:00 KST.
+RETRY_MAX_SLOW: Final = timedelta(minutes=30)
+RETRY_MAX_SLOW_DAY: Final = timedelta(minutes=20)
 #: A wait of whole ticks must not miss its tick by the timer's own jitter.
 TICK_SLACK: Final = timedelta(minutes=1)
 #: Failures the webmail had no part in (not_found: it answered, the store is still empty).
@@ -169,7 +176,8 @@ def _newest(payload: dict) -> str | None:
 
 
 class Collection(NamedTuple):
-    """What one sync did. ``stop`` is mailon's refusal to log in (``kind``, ``since``)."""
+    """What one sync did. ``stop`` is mailon's refusal to log in (``kind``, ``since``); ``slow``: the webmail
+    answered in the run that failed, so it is slow and not down."""
 
     collected: bool
     new: int | None = None
@@ -177,6 +185,7 @@ class Collection(NamedTuple):
     detail: str = ""
     code: str = ""
     stop: dict | None = None
+    slow: bool = False
 
 
 def _collect(scope: list[str], held) -> Collection:
@@ -220,8 +229,10 @@ def _collect(scope: list[str], held) -> Collection:
     if sync.get("fallback"):
         parts.append(f"fallback={sync['fallback']}")
     stop = payload.get("login_stop")
+    answered = payload.get("webmail_answered") is True or sync.get("webmail_answered") is True
     return Collection(False, detail=_redact(" ".join(parts))[:200], code=error_code or "",
-                      stop=stop if isinstance(stop, dict) else None)
+                      stop=stop if isinstance(stop, dict) else None,
+                      slow=answered and error_code in ("browser_error", "timeout"))
 
 
 def _now() -> datetime:
@@ -335,10 +346,14 @@ def _waiting(now: datetime) -> bool:
     return now < until <= now + RETRY_MAX
 
 
-def _wait_longer(started: datetime) -> None:
-    failures = int(_read_state("retry.json").get("failures", 0)) + 1
-    wait = min(RETRY_FIRST * 2 ** min(failures - 1, 10), RETRY_MAX)
-    _write_state("retry.json", {"failures": failures,
+def _wait_longer(started: datetime, *, slow: bool) -> None:
+    last = _read_state("retry.json")
+    # A webmail that was only slow until now and is down starts at the first wait again.
+    failures = 1 if last.get("slow") is True and not slow else int(last.get("failures", 0)) + 1
+    day = 9 <= started.astimezone(KST).hour < 19
+    longest = (RETRY_MAX_SLOW_DAY if day else RETRY_MAX_SLOW) if slow else RETRY_MAX
+    wait = min(RETRY_FIRST * 2 ** min(failures - 1, 10), longest)
+    _write_state("retry.json", {"failures": failures, "slow": slow,
                                 "not_before": (started + wait - TICK_SLACK).isoformat()})
 
 
@@ -406,7 +421,7 @@ def main() -> int:
     if done.stop:
         _state_path("retry.json").unlink(missing_ok=True)
     elif done.code not in _LOCAL_FAILURES:
-        _wait_longer(started)
+        _wait_longer(started, slow=done.slow)
     print(f"{WATCH_NAME} error: {done.detail}"[:300])
     return 1
 

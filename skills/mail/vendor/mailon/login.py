@@ -446,19 +446,13 @@ def login(browser: AgentBrowser, cfg: Config) -> None:
     with guard.exclusive():
         guard.check()  # another command may have been refused while this one opened the page
         _fill_credentials(browser, cfg)
-        try:
+        refused = _submit_once(browser, guard)
+        if refused == "otp" and guard.otp_retry_left():
+            log.warning("the OTP was refused; trying the next code once")
+            time.sleep(seconds_until_next_code() + 1)
+            _open_form(browser, cfg)
+            _fill_credentials(browser, cfg)
             refused = _submit_once(browser, guard)
-            if refused == "otp" and guard.otp_retry_left():
-                log.warning("the OTP was refused; trying the next code once")
-                time.sleep(seconds_until_next_code() + 1)
-                _open_form(browser, cfg)
-                _fill_credentials(browser, cfg)
-                refused = _submit_once(browser, guard)
-        except BrowserError as error:
-            # The form may already have been sent: whatever failed here, a retry would submit the
-            # credentials again, and a rejected password must never be tried twice.
-            error.credentials_submitted = True
-            raise
         if refused:
             raise guard.stop(refused)
         guard.accepted()

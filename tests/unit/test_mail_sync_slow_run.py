@@ -33,7 +33,7 @@ import mail_wrapper  # noqa: E402
 from automation import cron_timer, cron_timer_run, fault_inbox  # noqa: E402
 
 START = datetime(2026, 12, 18, 3, 20, tzinfo=UTC)
-#: mailon's own warnings when it judged an attempt a slow-page failure (main.cmd_sync), on stdout.
+#: mailon's warnings about a slow page, as the runs of 2026-12-18 printed them on stdout.
 RETRIED = ("2026-12-18 03:24:36,123 [WARNING] mailon: sync attempt 1/2 failed on a slow page after 275s "
            "(agent-browser failed (1): cmd=eval --stdin stderr=\u2717 CDP command timed out: "
            "Runtime.evaluate); retrying once with a fresh browser in 30s\n")
@@ -55,8 +55,6 @@ SLOW_RUNS = {
     # 2026-12-18: the slow-page retry crashed on the inbox (exit 3), then a first attempt ran out of time.
     "12-18 retry": (3, RETRIED, "FAIL: could not resolve inbox folderUid from DOM after 49 attempt(s)"),
     "12-18 no time": (3, NO_TIME, "FAIL: could not resolve inbox folderUid from DOM after 50 attempt(s)"),
-    # The retry itself ran out of the run's time (main.SyncRetryDeadline, exit 3).
-    "retry deadline": (3, RETRIED, "FAIL: sync retry deadline reached (110s left at the retry)"),
     # 2026-12-18 04:42Z: opening the login page died on the network in 40 s, no slow page logged first.
     "12-18 navigation": (2, QUIET, "FAIL: agent-browser failed (1): cmd=open https://webmail.example.invalid/ "
                                    "stderr=\u2717 Navigation failed: net::ERR_TIMED_OUT"),
@@ -142,10 +140,11 @@ def test_a_run_that_met_a_slow_page_waits_the_hour(tick, name: str) -> None:
     assert tick(0, (rc, stdout, stderr)) == []
     # Then: the second one still opens nothing; the slow site is a fault only once it lasts an hour.
     assert tick(10, (rc, stdout, stderr)) == []
-    # The webmail is asked again at 30 and 70 minutes only (the wait doubles).
+    # The webmail is asked again at 30 and 70 minutes, one that answered (login form never ready) every 20.
     for minutes in range(20, 70, 10):
         assert tick(minutes, (rc, stdout, stderr)) == []
-    assert tick(70, (rc, stdout, stderr)) == [("fault-open", 4)]
+    tries = 5 if "login form (" in stderr else 4
+    assert tick(70, (rc, stdout, stderr)) == [("fault-open", tries)]
 
 
 @pytest.mark.parametrize("name", REAL_FAULTS)
@@ -155,6 +154,35 @@ def test_a_real_fault_opens_as_before(tick, name: str) -> None:
     # Then: a rejected login on its first tick, anything else on the second; never held for the hour.
     expected = [[("fault-open", 1)], [("fault-open", 1)]] if second == 0 else [[], [("fault-open", 2)]]
     assert opened == expected
+
+
+ANSWERED = "2026-12-30 01:50:46,325 [INFO] mailon.login: dismissing popups\n"
+CDP_FAIL = "FAIL: agent-browser failed (1): cmd=eval --stdin stderr=\u2717 CDP command timed out: Runtime.evaluate"
+UNANSWERED = "FAIL: login got no verdict from the webmail server: "
+
+
+@pytest.mark.parametrize(("result", "slow"), [
+    ((2, ANSWERED, CDP_FAIL), True),
+    ((3, ANSWERED, "FAIL: could not resolve inbox folderUid from DOM after 50 attempt(s)"), True),
+    ((-7, ANSWERED, "mailon subprocess timeout"), True),
+    ((2, ANSWERED, UNANSWERED + "the page stopped answering"), True),
+    ((2, "[INFO] mailon.session_store: reusing the session of 10 min ago\n", CDP_FAIL), True),
+    ((2, "[WARNING] mailon.login: login page open timed out after reaching https://x.invalid; continuing\n", CDP_FAIL), True),
+    ((2, QUIET, "FAIL: login form (fields, jQuery and its ready handler) did not appear within 90s"), True),
+    ((2, ANSWERED, UNANSWERED + "HTTP 502"), False),
+    ((2, ANSWERED, "FAIL: agent-browser failed (1): cmd=eval --stdin stderr=\u2717 Evaluation error: Error: HTTP 502"), False),
+    ((2, ANSWERED, "FAIL: agent-browser failed (1): cmd=open x stderr=\u2717 Navigation failed: net::ERR_NAME_NOT_RESOLVED"), False),
+    ((2, QUIET, "FAIL: agent-browser failed (1): cmd=open x stderr=\u2717 Operation timed out."), False),
+    ((3, ANSWERED, "FAIL: database disk image is malformed"), False),
+])
+def test_a_slow_webmail_is_asked_again_sooner_than_one_that_is_down(tick, monkeypatch, result, slow: bool) -> None:
+    asked: list[int] = []
+    real = mail_sync_watch._collect
+    monkeypatch.setattr(mail_sync_watch, "_collect", lambda *a: asked.append(minute) or real(*a))
+    for minute in range(0, 360, 10):  # noqa: B007 - from 12:20 KST
+        tick(minute, result)
+    waits = [after - before for before, after in zip(asked, asked[1:], strict=False)]
+    assert waits[:2] == [10, 20] and set(waits[2:]) == ({20} if slow else {40, 80, 120}), waits
 
 
 def test_a_healthy_tick_after_a_slow_spell_writes_nothing(tick) -> None:

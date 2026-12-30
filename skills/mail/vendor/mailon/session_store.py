@@ -15,6 +15,7 @@ import logging
 import secrets
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
@@ -30,14 +31,34 @@ log = logging.getLogger(__name__)
 SESSION_NAME: Final = "sync-session.json"
 #: A full login at least this often; 0 (node knob MAILON_SESSION_MAX_AGE_S) logs in every time.
 MAX_AGE_S: Final = 8 * 3600.0
+#: agent-browser's words for a page that was reached but did not finish loading. An address that never answered ends
+#: with "CDP command timed out: Page.navigate" instead; asking anything of that tab only waits longer.
+_STILL_LOADING: Final = "page may still be loading"
+#: After a page that did not finish loading: how long its address, then the mail list, may take to answer (seconds).
+SLOW_URL_S: Final = 5
+SLOW_LIST_S: Final = 10
+
+
+@dataclass(frozen=True, slots=True)
+class Saved:
+    """A session that reached the mail page. ``slow``: the page did not finish loading, so ask the mail list for
+    ``inbox_uid`` itself instead of waiting for the rows."""
+
+    logged_in_at: float
+    inbox_uid: str = ""
+    slow: bool = False
 
 
 def _path(cfg: Config) -> Path:
     return Path(cfg.data_dir) / SESSION_NAME
 
 
-def restore(browser: AgentBrowser, cfg: Config) -> float | None:
-    """Open the mailbox with the saved session. Returns when its login was, or None to log in.
+def restore(browser: AgentBrowser, cfg: Config) -> Saved | None:
+    """Open the mailbox with the saved session, or return None to log in.
+
+    ``open`` waits for the full page load under agent-browser's 25 s limit, which mailon.kr passes on slow days while
+    the session is good (2026-12-30: from 01:50 UTC on, every collection logged in again). An address that already is
+    the mail page's is kept, as the login page's is.
 
     Reaching the mail page is not yet proof: the caller still asks the mail list for an answer. A
     session that fails leaves no cookie behind, or the login page would send the browser past its form.
@@ -52,6 +73,7 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
         saved = json.loads(path.read_text(encoding="utf-8"))
         path.unlink()
         logged_in_at, url, cookies = float(saved["logged_in_at"]), str(saved["url"]), list(saved["cookies"])
+        inbox_uid = str(saved.get("inbox_uid") or "")
         usable = (saved["fingerprint"] == fingerprint(cfg, saved["salt"])
                   and 0 <= time.time() - logged_in_at < env_seconds("MAILON_SESSION_MAX_AGE_S", MAX_AGE_S))
     except FileNotFoundError:
@@ -66,8 +88,8 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
         write_private(state, {"cookies": cookies, "origins": []})
         try:
             browser.load_state(state)
-            browser.open(url)
-            now_at = browser.current_url()
+            slow = _open(browser, url, inbox_uid)
+            now_at = browser.current_url(SLOW_URL_S) if slow else browser.current_url()
         except BrowserError as error:
             log.warning("the saved session did not open: %s", error)
             browser.clear_cookies()
@@ -76,11 +98,23 @@ def restore(browser: AgentBrowser, cfg: Config) -> float | None:
         log.info("the saved session has expired")
         browser.clear_cookies()
         return None
-    log.info("reusing the session of %.0f min ago", (time.time() - logged_in_at) / 60)
-    return logged_in_at
+    log.info("reusing the session of %.0f min ago%s", (time.time() - logged_in_at) / 60,
+             "; the page is still loading" if slow else "")
+    return Saved(logged_in_at, inbox_uid, slow)
 
 
-def save(browser: AgentBrowser, cfg: Config, logged_in_at: float) -> None:
+def _open(browser: AgentBrowser, url: str, inbox_uid: str) -> bool:
+    """Open the mail page; True when it did not finish loading in time but the mail list can be asked without it."""
+    try:
+        browser.open(url)
+    except BrowserError as error:
+        if not inbox_uid or _STILL_LOADING not in str(error).lower():
+            raise
+        return True
+    return False
+
+
+def save(browser: AgentBrowser, cfg: Config, logged_in_at: float, inbox_uid: str = "") -> None:
     """Keep the cookies of a collection that worked. Best effort: the mail is already stored."""
     if env_seconds("MAILON_SESSION_MAX_AGE_S", MAX_AGE_S) == 0:
         return
@@ -96,7 +130,7 @@ def save(browser: AgentBrowser, cfg: Config, logged_in_at: float) -> None:
             log.info("no session to keep for the next collection")
             return
         salt = secrets.token_hex(16)
-        write_private(_path(cfg), {"logged_in_at": logged_in_at, "url": url, "cookies": cookies,
+        write_private(_path(cfg), {"logged_in_at": logged_in_at, "url": url, "cookies": cookies, "inbox_uid": inbox_uid,
                                    "salt": salt, "fingerprint": fingerprint(cfg, salt)})
     except (BrowserError, OSError, ValueError) as error:
         log.warning("the session was not kept for the next collection: %s", error)

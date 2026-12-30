@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from types import SimpleNamespace
 from typing import Callable, Protocol
 from urllib.parse import urlencode
 
@@ -338,6 +339,21 @@ _TREE_NODES_JS = r"""
   }));
 })()
 """
+
+
+#: folder_tree_ready: how long the page may take to build itself, and each question to it (seconds).
+TREE_WAIT_S = 5.0
+TREE_ASK_S = 5
+
+
+def folder_tree_ready(browser) -> bool:
+    """Is the page's folder tree there, also on a page whose 'load' never fired? Asked before a collection goes on
+    with a page that is still loading: without the tree the folder reads below collect nothing and say no more."""
+    asked = SimpleNamespace(eval_js=lambda script: browser.eval_js(script, TREE_ASK_S), wait_ms=browser.wait_ms)
+    if _sent_from_tree(asked):  # every mailbox has it, so a tree that is still empty does not pass
+        return True
+    finish_page_boot(asked, wait_s=TREE_WAIT_S, loading_grace_s=0)
+    return _sent_from_tree(asked) is not None
 
 
 def select_user_folders(browser: FolderBrowser, *, exclude_uids: set[str]) -> dict[str, str]:
