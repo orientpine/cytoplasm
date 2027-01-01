@@ -40,6 +40,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(subprocess, "run", made.run)
     monkeypatch.setattr(relay.time, "sleep", made.sleep)
     monkeypatch.setattr(model_rest.time, "time", lambda: made.now)
+    monkeypatch.setattr(relay.time, "monotonic", lambda: made.now)
     monkeypatch.setattr(relay, "record_result", lambda *_a: None)
     return made
 
@@ -165,10 +166,11 @@ def test_a_busy_relay_or_a_broken_line_sets_no_rest(tmp_path: Path, world: World
     client = relay_client(tmp_path, monkeypatch)
     world.answer = answer
 
-    for _ in range(3):
+    for job in range(1, 4):
         with pytest.raises(codex_llm.CodexUnavailableError):
             client.complete("prompt")
-    assert len(world.calls) == 6 and model_rest.resting(tmp_path) == ""
+        assert len(world.calls) >= 2 * job  # the next job asks too
+    assert model_rest.resting(tmp_path) == ""
 
 
 @pytest.mark.parametrize("code", [1, 2])

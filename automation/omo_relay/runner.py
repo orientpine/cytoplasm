@@ -25,7 +25,9 @@ from typing import BinaryIO, Final, Literal, TextIO
 LIMIT = 256 * 1024
 TIMEOUT = 300
 CANCELLED = 130
-#: What the caller learns when the model company itself said no; 75 stays "both slots are busy".
+#: Both slots are busy: said at once, and the caller waits, since only it knows its own time limit.
+BUSY = 75
+#: What the caller learns when the model company itself said no.
 LIMITED, REFUSED = 76, 77
 RC_OF = {"limit": LIMITED, "refused": REFUSED}
 _POLL_SECONDS = 0.5
@@ -206,7 +208,7 @@ def run(source: BinaryIO, output: TextIO, home: Path) -> int:
                 except BlockingIOError:
                     continue
             else:
-                rc = 75
+                rc = BUSY
                 return rc
             with tempfile.TemporaryDirectory(prefix="omo-relay-") as cwd:
                 result = complete(ARGV, text=payload.decode("utf-8"), cwd=cwd, timeout=TIMEOUT,

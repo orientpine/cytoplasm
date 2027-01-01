@@ -51,7 +51,6 @@ def test_enabled_client_uses_stdin_and_actual_served_route(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("outcome", [
     subprocess.CompletedProcess([], 255, "", "connect failed"),
-    subprocess.CompletedProcess([], 75, "", "busy"),
     subprocess.CompletedProcess([], 76, "", ""),
     subprocess.TimeoutExpired([], 1),
     OSError("connect failed"),
@@ -92,17 +91,56 @@ def test_missing_served_fields_are_unknown(tmp_path, monkeypatch):
     assert client.complete_served("prompt") == codex_llm.Served("ok", "unknown", "unknown")
 
 
-def test_success_after_busy_uses_only_one_retry(tmp_path, monkeypatch):
-    from automation.omo_relay import client as relay
+BUSY = subprocess.CompletedProcess([], 75, "", "")
+ANSWER = subprocess.CompletedProcess([], 0, '{"text":"ok"}', "")
 
+
+class Busy:
+    """A relay whose slots free up after ``free_at`` seconds of a clock only sleeping moves."""
+
+    def __init__(self, monkeypatch, free_at: float, then=ANSWER) -> None:
+        from automation.omo_relay import client as relay
+
+        self.now, self.free_at, self.then = 0.0, free_at, then
+        self.limits: list[float] = []
+        self.noted: list[tuple[bool, str]] = []
+        monkeypatch.setattr(subprocess, "run", self.run)
+        monkeypatch.setattr(relay.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(relay.time, "sleep", lambda seconds: setattr(self, "now", self.now + seconds))
+        monkeypatch.setattr(relay, "record_result", lambda _home, ok, why="": self.noted.append((ok, why)))
+
+    def run(self, *_args, timeout: float, **_kwargs):
+        self.limits.append(self.now + timeout)
+        return BUSY if self.now < self.free_at else self.then
+
+
+def test_a_busy_call_waits_for_a_slot_and_still_ends_within_its_own_limit(tmp_path, monkeypatch):
     client = relay_client(tmp_path, monkeypatch)
-    outcomes = iter([subprocess.CompletedProcess([], 75, "", ""),
-                     subprocess.CompletedProcess([], 0, '{"text":"ok"}', "")])
-    delays = []
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: next(outcomes))
-    monkeypatch.setattr(relay.time, "sleep", delays.append)
-    assert client.complete("prompt") == "ok"
-    assert delays == [30]
+    relay = Busy(monkeypatch, free_at=40)
+
+    assert client.complete("prompt", timeout=100) == "ok"
+    assert 40 <= relay.now < 45  # soon after the slot came free, not at the next 30 s
+    assert set(relay.limits) == {100}  # every try, the wait included, ends by the caller's limit
+    assert relay.noted == [(True, "")]
+
+
+def test_slots_that_never_come_free_are_no_sign_of_an_outage(tmp_path, monkeypatch):
+    client = relay_client(tmp_path, monkeypatch)
+    relay = Busy(monkeypatch, free_at=10_000)
+
+    with pytest.raises(codex_llm.CodexUnavailableError, match="busy"):
+        client.complete("prompt", timeout=100)
+    assert relay.now <= 50  # half the limit: a caller with its own fallback still has time for it
+    assert relay.noted == []
+
+
+def test_a_line_that_breaks_after_a_busy_wait_is_still_an_outage(tmp_path, monkeypatch):
+    client = relay_client(tmp_path, monkeypatch)
+    relay = Busy(monkeypatch, free_at=10, then=subprocess.CompletedProcess([], 255, "", "connect failed"))
+
+    with pytest.raises(codex_llm.CodexUnavailableError, match="after one retry"):
+        client.complete("prompt", timeout=100)
+    assert relay.noted == [(False, "")]
 
 
 @pytest.mark.parametrize("outcome,expected", [
