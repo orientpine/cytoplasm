@@ -39,6 +39,37 @@ def _die_with_parent() -> None:
     ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
 
 
+#: A call holds a slot for about 7 s (median of 6,700 calls up to 2027-01-01).
+_SLOT_POLL_SECONDS = 2.0
+
+
+def _ask(home: str, command: list[str], prompt: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """One try. Busy slots are waited for inside it, so the wait and the answer together take at most ``timeout``.
+
+    The wait ends at half of it: the answer still has time, and so does a caller with its own fallback (recall).
+    Slots that stay busy say nothing about the connection, so that error leaves no sign of an outage."""
+    from automation.codex_llm import CodexUnavailableError
+
+    from automation.omo_relay.runner import BUSY
+
+    started = time.monotonic()
+    while True:
+        # Before every call: another job may have heard a no meanwhile. No call, so no new sign of an outage either.
+        if rest := model_rest.resting(Path(home)):
+            raise CodexUnavailableError(rest)
+        result = subprocess.run(
+            command, input=prompt, text=True, capture_output=True, check=False,
+            timeout=started + timeout - time.monotonic(), cwd=tempfile.gettempdir(), preexec_fn=_die_with_parent,
+            env={"HOME": home, "PATH": f"{home}/.local/bin:/usr/bin:/bin"},
+        )
+        if result.returncode != BUSY:
+            return result
+        waited = time.monotonic() - started
+        if waited + _SLOT_POLL_SECONDS > timeout / 2:
+            raise CodexUnavailableError(f"omo relay busy: no free slot in {waited:.0f}s")
+        time.sleep(_SLOT_POLL_SECONDS)
+
+
 def complete(home: str, prompt: str, timeout: float) -> Served:
     """Retry transport/overload once, preserving the public error and Served types.
 
@@ -57,16 +88,9 @@ def complete(home: str, prompt: str, timeout: float) -> Served:
         raise CodexUnavailableError("omo relay node configuration unavailable") from None
     said: model_rest.Kind | None = None
     for attempt in range(2):
-        # Also before the retry: another job may have heard a no meanwhile. No call, so no new sign of an outage either.
-        if rest := model_rest.resting(Path(home)):
-            raise CodexUnavailableError(rest)
         said = None
         try:
-            result = subprocess.run(
-                command, input=prompt, text=True, capture_output=True, check=False,
-                timeout=timeout, cwd=tempfile.gettempdir(), preexec_fn=_die_with_parent,
-                env={"HOME": home, "PATH": f"{home}/.local/bin:/usr/bin:/bin"},
-            )
+            result = _ask(home, command, prompt, timeout)
         except (OSError, subprocess.TimeoutExpired):
             retry = True
         else:
@@ -74,7 +98,7 @@ def complete(home: str, prompt: str, timeout: float) -> Served:
             said = {LIMITED: "limit", REFUSED: "refused"}.get(result.returncode)
             if said == "refused":
                 break
-            retry = said == "limit" or result.returncode in (75, 124, 255)
+            retry = said == "limit" or result.returncode in (124, 255)
             if not retry:
                 if result.returncode:
                     record_result(Path(home), False)

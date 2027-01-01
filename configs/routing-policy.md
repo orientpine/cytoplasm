@@ -7,7 +7,8 @@ tool-free workstation omo for `automation.codex_llm` batch calls. In this mode t
 workstation's omo account configuration alone chooses the model and fallback;
 neither the node nor SSH argv selects a model. Actual provider/model come from omo
 JSON, with missing values recorded as `unknown`. Transport/overload gets one retry
-after 30 seconds; empty text is a request error, not success.
+after 30 seconds; busy relay slots are waited for within half of the call's own time limit and are
+never counted as an outage; empty text is a request error, not success.
 
 The release binds the `omo_relay_target` and `omo_relay_key` values from the release
 host's own relay file (not the node config, whose root helper copy must stay unchanged) to its
