@@ -19,8 +19,9 @@ healthcheck_ssh_share_open() {
   HEALTHCHECK_SSH_SHARE_DIR="$(mktemp -d -t healthcheck-ssh.XXXXXX 2>/dev/null)" || HEALTHCHECK_SSH_SHARE_DIR=""
 }
 
+# A master that does not answer loses its socket, so nothing waits for it a second time.
 healthcheck_ssh_disconnect() { # healthcheck_ssh_disconnect <socket>
-  [[ ! -S "$1" ]] || timeout 5 ssh -S "$1" -O exit node >/dev/null 2>&1
+  [[ ! -S "$1" ]] || timeout 5 ssh -S "$1" -O exit node >/dev/null 2>&1 || { rm -f -- "$1"; return 1; }
 }
 
 healthcheck_ssh_share_close() {
@@ -51,10 +52,18 @@ healthcheck_ssh_shared() { # healthcheck_ssh_shared <socket> <target> <command>
 healthcheck_ssh() { # healthcheck_ssh <target> <command>
   local target="$1" command="$2" socket="$HEALTHCHECK_SSH_SHARE_DIR/$1" output status=0
 
-  # 90: ssh appends a 17-character suffix while binding, and a unix socket path ends at 107.
-  if [[ -n "$HEALTHCHECK_SSH_SHARE_DIR" && ! -e "$socket.off" ]] && (( ${#socket} <= 90 )); then
-    # A stuck master would hold this pipe open for ever; the second timeout bounds the wait.
-    output="$(healthcheck_ssh_shared "$socket" "$target" "$command" | timeout 60 cat; exit "${PIPESTATUS[0]}")" || status=$?
+  # 90: ssh appends a 17-character suffix while binding, and a unix socket path ends at 107. Any
+  # other character than these could be expanded by ssh (%) or leave the sweep's own directory (/).
+  if [[ "$socket" =~ ^/[A-Za-z0-9._/-]+/healthcheck-ssh\.[A-Za-z0-9]+/[A-Za-z0-9._@-]+$ && ! -e "$socket.off" ]] &&
+    (( ${#socket} <= 90 )); then
+    # A stuck master would hold this pipe open for ever; the second timeout bounds the wait, and an
+    # answer it cut short counts as a broken connection.
+    output="$(
+      healthcheck_ssh_shared "$socket" "$target" "$command" | timeout 60 cat
+      ends=("${PIPESTATUS[@]}")
+      (( ends[1] == 0 )) || exit 255
+      exit "${ends[0]}"
+    )" || status=$?
     # ssh can also lose the connection, go on alone, and leave its complaint in the answer.
     if (( status != 255 )) && [[ ! "$output" =~ mux_client_|muxserver_|Control\ ?[Ss]ocket ]]; then
       printf '%s' "$output"

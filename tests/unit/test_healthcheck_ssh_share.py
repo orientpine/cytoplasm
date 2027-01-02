@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import select
 import shutil
 import subprocess
 import tempfile
@@ -35,7 +36,9 @@ case "$SSH_ORIGINAL_COMMAND" in
   broken) echo inactive; exit 3 ;;
   cut-once) mkdir "$(dirname "$0")/cut" 2>/dev/null && kill -9 "$PPID"; echo active ;;
   hang) exec sleep 300 ;;
-  *systemctl*is-active*) echo inactive; exit 3 ;;
+  *systemctl*is-active*)
+    if [[ -p "$(dirname "$0")/reached" ]]; then echo > "$(dirname "$0")/reached"; exec sleep 300; fi
+    echo inactive; exit 3 ;;
   *) echo denied >&2; exit 126 ;;
 esac
 """
@@ -143,6 +146,26 @@ def test_a_sweep_logs_in_once_and_leaves_no_connection_behind(node: Node) -> Non
     assert list(Path(node.env["TMPDIR"]).iterdir()) == []
 
 
+def test_a_terminated_sweep_closes_its_connection(node: Node) -> None:
+    """확인 도중 SIGTERM 으로 끝나도 연결과 소켓 폴더를 남기지 않는다."""
+    os.mkfifo(node.root / "reached")
+    reached = os.open(node.root / "reached", os.O_RDWR)
+    sweep = subprocess.Popen(
+        ("bash", str(_HEALTHCHECK), "--synthetic-failure"),
+        env=node.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert select.select([reached], [], [], 60)[0], "the sweep never reached its check"
+        assert list(Path(node.env["TMPDIR"]).glob("healthcheck-ssh.*/*"))
+        sweep.terminate()
+        _ = sweep.wait(timeout=60)
+    finally:
+        sweep.kill()
+        os.close(reached)
+
+    assert list(Path(node.env["TMPDIR"]).iterdir()) == []
+
+
 def test_each_shared_session_is_judged_on_its_own(node: Node) -> None:
     """강제명령은 연결이 아니라 세션마다 걸린다 — 거부·실패·정상이 서로 섞이지 않는다."""
     lines = node.probes("probe healthy-1; probe forbidden; probe broken; probe healthy-2")
@@ -152,12 +175,18 @@ def test_each_shared_session_is_judged_on_its_own(node: Node) -> None:
     assert node.logins() == 1
 
 
-@pytest.mark.parametrize("cut", ("kill -9 $(masters); probe healthy-2", "probe cut-once"), ids=("idle", "mid-command"))
-def test_a_connection_that_dies_is_not_reported_as_a_service_failure(node: Node, cut: str) -> None:
+@pytest.mark.parametrize(
+    ("cut", "logins"),
+    # 쉬는 동안 죽으면 ssh 가 연결을 다시 열어 계속 나눠 쓰고, 명령 도중이면 그 뒤로 하나씩 로그인한다.
+    (("kill -9 $(masters); probe healthy-2", 2), ("probe cut-once", 4)),
+    ids=("idle", "mid-command"),
+)
+def test_a_connection_that_dies_is_not_reported_as_a_service_failure(node: Node, cut: str, logins: int) -> None:
     """앞 연결이 쉬는 동안이나 명령 도중에 죽어도 뒤 확인은 서비스의 실제 상태를 말한다."""
     lines = node.probes(f"probe healthy-1; {cut}; probe healthy-3; probe broken")
 
     assert lines == ["0:active", "0:active", "0:active", "3:"]
+    assert node.logins() == logins
 
 
 def test_a_slow_command_fails_alone(node: Node) -> None:
@@ -178,6 +207,7 @@ def test_a_stuck_local_connection_is_not_reported_as_a_slow_service(node: Node) 
     lines = node.probes("probe healthy-1; stuck=$(masters); kill -STOP $stuck; probe healthy-2; probe broken; kill -9 $stuck")
 
     assert lines == ["0:active", "0:active", "3:"]
+    assert node.logins() == 3
 
 
 def test_a_real_outage_still_fails_every_later_check(node: Node) -> None:
