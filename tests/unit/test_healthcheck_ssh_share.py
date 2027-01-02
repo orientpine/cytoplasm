@@ -55,6 +55,16 @@ class Node:
     def commands(self) -> list[str]:
         return (self.root / "commands.log").read_text(encoding="utf-8").splitlines()
 
+    def shorten_timeouts(self) -> None:
+        """`timeout` 의 대역: 제한 시간만 줄이고(45→3, 5→1) 나머지는 진짜 `timeout` 이 한다."""
+        stub = self.root / "bin" / "timeout"
+        _ = stub.write_text(
+            '#!/usr/bin/env bash\ncase "$1" in 45) limit=3 ;; 5) limit=1 ;; *) limit="$1" ;; esac\n'
+            f'shift\nexec {shutil.which("timeout")} "$limit" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
     def probes(self, body: str) -> list[str]:
         """공유를 연 sweep 안에서 `body` 를 돌린다. `probe <명령>` 은 `<rc>:<응답>` 한 줄을 낸다."""
         script = "\n".join((
@@ -142,13 +152,32 @@ def test_each_shared_session_is_judged_on_its_own(node: Node) -> None:
     assert node.logins() == 1
 
 
-def test_a_connection_that_dies_is_not_reported_as_a_service_failure(node: Node) -> None:
-    """앞 연결이 죽어도(쉬는 동안·명령 도중) 뒤 확인은 서비스의 실제 상태를 말한다."""
-    lines = node.probes(
-        "probe healthy-1; kill -9 $(masters); probe healthy-2; probe cut-once; probe healthy-3; probe broken"
-    )
+@pytest.mark.parametrize("cut", ("kill -9 $(masters); probe healthy-2", "probe cut-once"), ids=("idle", "mid-command"))
+def test_a_connection_that_dies_is_not_reported_as_a_service_failure(node: Node, cut: str) -> None:
+    """앞 연결이 쉬는 동안이나 명령 도중에 죽어도 뒤 확인은 서비스의 실제 상태를 말한다."""
+    lines = node.probes(f"probe healthy-1; {cut}; probe healthy-3; probe broken")
 
-    assert lines == ["0:active", "0:active", "0:active", "0:active", "3:"]
+    assert lines == ["0:active", "0:active", "0:active", "3:"]
+
+
+def test_a_slow_command_fails_alone(node: Node) -> None:
+    """시간을 넘긴 명령은 실패로 남고, 다음 확인은 새 연결로 정상 판정된다."""
+    node.shorten_timeouts()
+
+    assert node.probes("probe healthy-1; probe hang; probe healthy-2; probe healthy-3") == [
+        "0:active", "124:", "0:active", "0:active",
+    ]
+    assert node.commands().count("hang") == 1
+    assert node.logins() == 2
+
+
+def test_a_stuck_local_connection_is_not_reported_as_a_slow_service(node: Node) -> None:
+    """이쪽의 공유 연결 프로세스가 멈추면 같은 확인을 따로 로그인해 판정한다."""
+    node.shorten_timeouts()
+
+    lines = node.probes("probe healthy-1; stuck=$(masters); kill -STOP $stuck; probe healthy-2; probe broken; kill -9 $stuck")
+
+    assert lines == ["0:active", "0:active", "3:"]
 
 
 def test_a_real_outage_still_fails_every_later_check(node: Node) -> None:
@@ -172,10 +201,13 @@ def test_overlapping_runs_keep_separate_connections(node: Node) -> None:
     assert node.logins() == 2
 
 
-def test_an_unusable_socket_directory_falls_back_to_one_login_per_check(node: Node) -> None:
+@pytest.mark.parametrize("make", (False, True), ids=("missing", "path-too-long"))
+def test_an_unusable_socket_directory_falls_back_to_one_login_per_check(node: Node, make: bool) -> None:
     """소켓을 둘 곳이 없으면 확인을 거르지 않고 예전처럼 하나씩 로그인한다."""
-    node.env["TMPDIR"] = str(node.root / "absent")
-
+    folder = node.root / ("x" * 80)
+    if make:
+        folder.mkdir()
+    node.env["TMPDIR"] = str(folder)
 
     assert node.probes("probe healthy-1; probe healthy-2") == ["0:active", "0:active"]
     assert node.logins() == 2

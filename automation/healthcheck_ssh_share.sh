@@ -37,10 +37,11 @@ healthcheck_ssh_share_close() {
 # probe limit: a dead connection is then rc 255, and rc 124 still means the command was slow.
 # After a slow command the connection is closed, as it always was, which also ends its session.
 # If even that fails the local master is stuck, so the timeout says nothing about the service.
+# ssh keeps the first value it sees for an option, so the ones this relies on come first.
 healthcheck_ssh_shared() { # healthcheck_ssh_shared <socket> <target> <command>
   local status=0
-  timeout 45 ssh "${SSH_OPTIONS[@]}" -o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=$1" \
-    -o ServerAliveInterval=10 -o ServerAliveCountMax=2 "$2" "$3" 2>&1 || status=$?
+  timeout 45 ssh -o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=$1" \
+    -o ServerAliveInterval=10 -o ServerAliveCountMax=2 "${SSH_OPTIONS[@]}" "$2" "$3" 2>&1 || status=$?
   if (( status == 124 )); then
     healthcheck_ssh_disconnect "$1" || status=255
   fi
@@ -55,7 +56,7 @@ healthcheck_ssh() { # healthcheck_ssh <target> <command>
     # A stuck master would hold this pipe open for ever; the second timeout bounds the wait.
     output="$(healthcheck_ssh_shared "$socket" "$target" "$command" | timeout 60 cat; exit "${PIPESTATUS[0]}")" || status=$?
     # ssh can also lose the connection, go on alone, and leave its complaint in the answer.
-    if (( status != 255 )) && [[ "$output" != *mux_client_* && "$output" != *ControlSocket* ]]; then
+    if (( status != 255 )) && [[ ! "$output" =~ mux_client_|muxserver_|Control\ ?[Ss]ocket ]]; then
       printf '%s' "$output"
       return "$status"
     fi

@@ -205,6 +205,7 @@ main() {
     return 0
   }
   setup_log
+  # The only EXIT trap of this process; bash runs it on SIGTERM and SIGINT as well.
   trap healthcheck_ssh_share_close EXIT
   healthcheck_ssh_share_open
   log "mode=${1:-live} read_only=true"
