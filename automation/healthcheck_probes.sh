@@ -12,7 +12,7 @@ if [[ -z "${HEALTHCHECK_PROBES_LOADED:-}" ]]; then
     local result ssh_target="$node" command_status=0
 
     [[ -z "$SSH_REMOTE_USER" ]] || ssh_target="${SSH_REMOTE_USER}@${node}"
-    result="$(timeout 45 ssh "${SSH_OPTIONS[@]}" "$ssh_target" "$remote_command" 2>&1)" || command_status=$?
+    result="$(healthcheck_ssh "$ssh_target" "$remote_command")" || command_status=$?
     result="$(printf '%s\n' "$result" | grep -v 18789 || true)"
 
     (( command_status == 0 )) || return "$command_status"

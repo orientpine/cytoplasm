@@ -37,8 +37,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/release_helper_probe.sh"; source "$(dirna
 source "$(dirname "${BASH_SOURCE[0]}")/release_receipt_probe.sh"
 # shellcheck source=automation/healthcheck_command_builder.sh
 # shellcheck source=automation/healthcheck_validation.sh
+# shellcheck source=automation/healthcheck_ssh_share.sh
 # shellcheck source=automation/healthcheck_probes.sh
-source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_command_builder.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_validation.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_probes.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_command_builder.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_validation.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_ssh_share.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_probes.sh"
 # shellcheck source=automation/update_trust_probe.sh
 # shellcheck source=automation/healthcheck_roster_probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/update_trust_probe.sh"; source "$(dirname "${BASH_SOURCE[0]}")/healthcheck_roster_probe.sh"
@@ -204,6 +205,8 @@ main() {
     return 0
   }
   setup_log
+  trap healthcheck_ssh_share_close EXIT
+  healthcheck_ssh_share_open
   log "mode=${1:-live} read_only=true"
   report_roster_identity
 
